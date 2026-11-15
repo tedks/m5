@@ -1,11 +1,14 @@
 id: m5-pio-release
 title: Decide how release builds should source PlatformIO
-desc: Release workflow currently pip-installs unpinned PlatformIO while the dev shell
-  uses nixpkgs platformio-core. Decide whether release builds should use the same
-  Nix-packaged tool and then update the deploy workflow accordingly; owner ruling
-  required before changing CI/release behavior.
+desc: 'Owner decision for release workflow: it currently pip-installs unpinned PlatformIO
+  while local development uses the flake-locked nixpkgs platformio-core. Options:
+  (1) use the same Nix-packaged PlatformIO for release builds; (2) pin a pip PlatformIO
+  version and document the allowed difference; (3) keep the current workflow for now.
+  Recommendation: use the flake-locked tool after verifying the deploy build path,
+  so release artifacts match local firmware builds. Ted decides. This blocks a release-workflow
+  change; no workflow edit is authorized under the paused hardware mission.'
 type: task
-component: release
+component: open-questions
 release:
 reporter: Ted Smith <tedks@riseup.net>
 status: unstarted
@@ -16,4 +19,12 @@ log_events:
 - time: 2026-11-12T21:12:48-00:00
   who: Ted Smith
   what: created
+  comment: ""
+- time: 2026-11-15T01:32:05-00:00
+  who: Ted Smith
+  what: changed component from release to open-questions
+  comment: ""
+- time: 2026-11-15T01:32:05-00:00
+  who: Ted Smith
+  what: updated description
   comment: ""
