@@ -1,0 +1,23 @@
+id: m5-q-first-flash
+title: Authorize and schedule the first M5 flash from the refreshed environment?
+desc: 'The front adapted USB path and read-only ESP identity are verified; firmware
+  built from main c3df30f. No device write has occurred. Options: (A) explicitly reassign
+  hardware bring-up and authorize the first three-image flash at 0x1000/0x8000/0x10000,
+  then require boot and BLE proof before updating docs; (B) leave hardware follow-up
+  paused. Recommendation: B until Ted is ready for the device session, then A with
+  a fresh identity/build check. Decides: Ted. Blocks: completion of m5-7mt and m5-env,
+  including truthful flashing documentation. Owner ended all current lane assignments
+  on 2026-11-14; retirement does not grant flash authority.'
+type: task
+component: open-questions
+release:
+reporter: Ted Smith <tedks@riseup.net>
+status: unstarted
+disposition:
+creation_time: 2026-11-15T01:33:14-00:00
+references: []
+log_events:
+- time: 2026-11-15T01:33:14-00:00
+  who: Ted Smith
+  what: created
+  comment: ""
