@@ -16,7 +16,7 @@ type: task
 component: default
 release:
 reporter: tedks
-status: in_progress
+status: paused
 disposition:
 creation_time: 2026-05-26T19:24:35.215307132-04:00
 references: []
@@ -73,3 +73,7 @@ log_events:
     /dev/ttyUSB0. Read-only Nix esptool calls identified the expected ESP32-PICO-D4
     rev v1.1 and 4MB flash. The rear USB-A path remains the isolated failure. Firmware
     from current main is built; awaiting explicit owner approval before flashing.'
+- time: 2026-11-15T01:31:46-00:00
+  who: Ted Smith
+  what: status -> paused
+  comment: ""
