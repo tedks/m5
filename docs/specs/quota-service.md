@@ -100,8 +100,9 @@ tests already use. The login window and scheduled fetch are not built; see
 ## Contract: `quota-snapshot/1`
 
 One JSON object. Times are ISO-8601 UTC with `Z` and at most six fractional
-digits. A consumer must reject any `schema` other than exactly
-`quota-snapshot/1` and must ignore keys it does not know. A producer must not
+digits; numbers have magnitude below 10^12. A consumer must reject any
+`schema` other than exactly `quota-snapshot/1` and must ignore keys it does
+not know. A producer must not
 emit keys this section does not name: `validate_snapshot(strict=True)` is the
 producer's boundary test.
 
@@ -130,13 +131,14 @@ does not reset it.
 
 `errors` keys name the part that failed by its top-level key (`store`,
 `meters`, `posture`, `seats`, `projects`, `incidents`), optionally followed by
-a detail: `posture`, `seats`, `incidents`, `store` (the scan
-failed; the snapshot was read from the store as it stood), `meters.anthropic`
-(a reader's source error), `meters.burn` (no calibration history),
-`seats.panes` (pane lookup failed). A part named in `errors` without a detail
+a detail. For example: `store` (the scan failed; the snapshot was read from
+the store as it stood), `meters.anthropic` (a reader's source error),
+`meters.burn` (no calibration history), `seats.panes` (pane lookup failed). A
+part named in `errors` without a detail
 is empty or null because it failed, not because there was nothing to report.
 A reason is one line of at most 200 characters from the producer's own
-vocabulary. It never contains a path: an exception message that names a file
+vocabulary, with no unbroken run longer than 48 characters. It never contains
+a path: an exception message that names a file
 is replaced, not forwarded, because a transcript path encodes a working
 directory.
 
@@ -165,10 +167,10 @@ store an observation take the lock.
 | `age_seconds` | int | `generated_at − observed_at`; can be slightly negative under clock skew, never below −300 |
 | `expired` | bool | exactly `resets_at ≤ generated_at`. An expired meter carries its times and nothing else: every derived field below is null |
 | `seconds_to_reset` | int \| null | `resets_at − generated_at`; null when expired or when `resets_at` is null |
-| `allowance_pct_per_hour` | number \| null | `(100 − used) / hours to reset`: what can be spent per hour and still reach the reset |
+| `allowance_pct_per_hour` | number \| null | `(100 − used) / hours to reset`: what can be spent per hour and still reach the reset. Hours to reset is never taken as less than 5% of the window (one minute when the window is unknown). Null exactly when expired or `resets_at` is null |
 | `burn_pct_per_hour` | number \| null | measured rise between distinct readings of this window; null until an hour of readings exists |
-| `exhausts_before_reset` | bool \| null | from `burn_pct_per_hour`; null when unknown |
-| `source` | string | which reader or scraper |
+| `exhausts_before_reset` | bool \| null | whether that burn reaches 100% before the reset, counted from the reading: `observed_at + (100 − used) / burn` hours is before `resets_at`. False when the burn is zero or negative; null exactly when there is no burn or no `resets_at` |
+| `source` | string | which reader or scraper; at most 64 printable characters, no `/` |
 
 A meter id with more than two components is **scoped**: it is narrower than
 the account-wide window named by its first two components (a per-model weekly
@@ -180,17 +182,25 @@ beneath it is 10080; `openai` is 10080. For these a snapshot always states
 that `window_minutes`, and `resets_at` is no more than one window after
 `observed_at`. `openai` and `openai.secondary` are the two Codex windows under
 the names the store has always used: `openai` is the weekly one, and
-`openai.secondary` is whatever other window Codex reports, so a consumer reads
-its `window_minutes` rather than assuming five hours. A reader or scraper
+`openai.secondary` is whatever other window Codex reports (never 10080: that
+is `openai`), so a consumer reads its `window_minutes` rather than assuming
+five hours. A reset is never more than 31 days after its observation, whatever
+the window. A reader or scraper
 assigns a Codex reading to one of the two by its window length, never by its
 position in the provider's response; a reading that fits neither is dropped
 and named in `errors`.
 
 **Derived fields are checked, and recomputed by whoever renders later.** The
-validator rejects a snapshot whose `age_seconds`, `expired` or
-`seconds_to_reset` disagree with its own timestamps. A frontend that shows a
-snapshot any time after `generated_at` recomputes those three from
-`observed_at` and `resets_at` against its own clock.
+validator rejects a snapshot whose `age_seconds`, `expired`,
+`seconds_to_reset`, `allowance_pct_per_hour` or `exhausts_before_reset`
+disagree with its own timestamps, percent and burn (`contract.allowance` and
+`contract.exhausts` are the formulas; producers call them too). Two
+tolerances apply and are named constants in the contract: a stated allowance
+may differ from the formula by 0.01 percent per hour or 1% of it, whichever
+is larger; and when the projected crossing of 100% falls within 60 seconds of
+the reset, either verdict is accepted. A frontend
+that shows a snapshot any time after `generated_at` recomputes the first four
+against its own clock. `exhausts_before_reset` does not depend on the clock.
 
 **Stale.** A reading is stale when it is more than 6 hours old at the moment
 it is shown (`STALE_SECONDS`), whether or not it has expired. A stale meter is
@@ -212,16 +222,21 @@ expire.
 | `stale` | {openai, anthropic: bool} | |
 | `staleness` | {`stale`: bool, `newest_observed`: TIME, `age_seconds`: int, `expired`: {meter id: age in seconds}} | |
 
-A frontend may show `provider`, `reason` and `gated`; the rest is evidence.
+`provider` is never a gated provider, and is `none` exactly when both are
+gated; the validator rejects a posture that says otherwise. A posture may
+still rest on old evidence: when `staleness.stale` is true the choice is a
+fallback (the sooner reset), not an estimate, and `reason` says so. A frontend
+may show `provider`, `reason`, `gated` and that stale flag; the rest is
+evidence.
 
 **Seat** — one agent session with turns in the window.
 
 | key | type | meaning |
 |---|---|---|
 | `session` | string | session id; a Claude subagent is `parent/agent` |
-| `provider`, `model` | string | no `/` in `model` |
-| `project` | string | first directory under the projects root; one path component, no `/` |
-| `worktree` | string | last component of the working directory; no `/` |
+| `provider`, `model` | string | `model` is at most 64 characters with no `/` |
+| `project` | string | first directory under the projects root; one path component, at most 64 characters |
+| `worktree` | string | last component of the working directory, at most 64 characters; empty when the session has none |
 | `pane` | string \| null | tmux pane `%N` when known (`--panes`, or an incident recorded it) |
 | `live` | bool | a turn in the last 10 minutes |
 | `first`, `last` | TIME | first and last turn in the window |
@@ -235,12 +250,22 @@ A frontend may show `provider`, `reason` and `gated`; the rest is evidence.
 `seats`, `live_seats`, `turns_per_hour`, `cached_per_hour`,
 `uncached_per_hour`, `output_per_hour`, `cached_share`.
 
-**Incident** — `key`, `condition`, `phase` (`breach` \| `recovered`), `since`,
+**Incident** — `key` (this incident's own `<session>|<condition>`; unique
+within a snapshot), `condition`, `phase` (`breach` \| `recovered`), `since`,
 `recovered` (TIME, set exactly when `phase` is `recovered`), `session`,
-`project`, `model`, `pane` (`%N` \| null), `detail`. `detail` is the
-tripwire's numeric summary, at most 160 characters, such as `turns/h 315>300`.
-Its only `/` is a rate unit. The producer drops anything else the tripwire
-recorded there: the search root a `broad` incident names is a path.
+`project`, `model`, `pane` (`%N` \| null), `detail`. An incident always names
+its session. `detail` is the tripwire's numeric summary in one fixed form per
+condition, or null:
+
+| condition | detail |
+|---|---|
+| `turns` | `turns/h 315>300` |
+| `cached` | `cached/h 60.2M>60.0M` |
+| `context` | `avg ctx 127.8k-387.5k>100.0k for 30m` (the range may be one value) |
+| `broad` | `broad searches/60m 5>3` |
+
+The producer emits null for anything else the tripwire recorded there. The
+search root a `broad` incident names is a path and is never forwarded.
 
 ### Derived views (frontends compute these; they are not new data)
 
@@ -252,13 +277,22 @@ recorded there: the search root a `broad` incident names is a path.
   `label:round(used_percent):100:%`, five-hour windows first. Six by default,
   which is one page of the firmware's display; the firmware keeps twelve.
 - **Several hosts.** A frontend merging snapshots keeps, per meter id, the
-  reading with the newest `observed_at`; on a tie, the higher `used_percent`.
-  A reading observed more than 300 seconds ahead of the frontend's own clock
-  is not eligible and is reported against its host, so one skewed clock cannot
-  mask every other host. `burn_pct_per_hour` and `exhausts_before_reset` are
+  reading with the newest `observed_at`; on a tie a live reading beats an
+  expired one, then the higher `used_percent`, then the later `resets_at`,
+  then the host whose name sorts first, so every frontend picks the same
+  one. A reading observed more
+  than 300 seconds ahead of the frontend's own clock is not eligible and is
+  reported against its host, so one badly wrong clock cannot mask every other
+  host. Inside that bound the merge trusts the hosts' clocks: two hosts whose
+  clocks differ by a few minutes can have their readings ordered wrongly, and
+  the cost is one whole-percent step taken minutes apart. Hosts are assumed to
+  keep time by NTP; the merge does not try to do better than that.
+  `burn_pct_per_hour` and `exhausts_before_reset` are
   measurements one host made over its own history: when the winning reading
-  has none, the frontend takes them from the freshest other reading of the
-  same window (same id and `resets_at`) and says which host they came from.
+  has none, the frontend takes the burn from the freshest other reading of the
+  same window (same id and `resets_at`), says which host it came from, and
+  recomputes `exhausts_before_reset` with `contract.exhausts` from that burn
+  and the winning reading's own percent and times.
   Seats, projects and incidents are concatenated with their host;
   `cached_share` stays relative to its own host.
 
@@ -293,7 +327,7 @@ Nothing but these fields is stored.
 
 | transport | stored or ignored | rejected (do not retry unchanged) | busy (retry later) |
 |---|---|---|---|
-| `token-usage observe` | exit 0; stdout `{"accepted": [ids], "ignored": [ids]}` | exit 1; reason on stderr | exit 1; stderr names the store lock |
+| `token-usage observe` | exit 0; stdout `{"accepted": [ids], "ignored": [ids]}` | exit 1; reason on stderr | exit 75 (`EX_TEMPFAIL`); reason on stderr |
 | `POST /v1/observations` (HTTP/1.1 over the Unix socket, body at most 64 KB) | 200 with the same JSON | 400 `{"error": reason}`; 413 when too large | 503 `{"error": reason}` |
 
 `ignored` ids had a stored reading at least as new; that is success.
