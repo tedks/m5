@@ -135,10 +135,29 @@ class TestBleThroughLoader(unittest.TestCase):
         self.assertIn("no source could be read", err)
 
 
-class TestBleSendDeadline(unittest.TestCase):
-    """Council round 1: ble send --timeout bounds loading and the write together."""
+def fake_connect(written, timeouts=None, on_connect=None):
+    """A stand-in for ble._bleak_connect: no bleak, no radio. on_connect runs
+    while 'scanning and connecting', before the payload is asked for."""
+    def connect(address, timeout):
+        if timeouts is not None:
+            timeouts.append(timeout)
 
-    def run_send(self, delay, timeout):
+        @contextlib.asynccontextmanager
+        async def session():
+            if on_connect:
+                on_connect()
+
+            async def write(body):
+                written.append(body)
+            yield write
+        return session()
+    return connect
+
+
+class TestBleSendDeadline(unittest.TestCase):
+    """Council rounds 1-3: --timeout bounds the whole send, with the write's reserve set aside."""
+
+    def run_send(self, delay, timeout, sources=("ssh:h",)):
         with open(A, "rb") as f:
             body = f.read()
 
@@ -146,29 +165,32 @@ class TestBleSendDeadline(unittest.TestCase):
             time.sleep(delay)
             return 0, body, b""
 
-        calls = []
-        err = io.StringIO()
-        with mock.patch("quotawatch.ble.send", lambda data, address=None, timeout=20: calls.append(timeout)), \
+        written, timeouts, err = [], [], io.StringIO()
+        argv = ["ble", "send", "--timeout", str(timeout)] + [a for s in sources for a in ("--source", s)] + NOW
+        with mock.patch("quotawatch.ble._bleak_connect", fake_connect(written, timeouts)), \
                 contextlib.redirect_stderr(err):
-            code = cli.main(["ble", "send", "--source", "ssh:h", "--timeout", str(timeout)] + NOW,
-                            runner=runner, out=io.StringIO())
-        return code, calls, err.getvalue()
+            code = cli.main(argv, runner=runner, out=io.StringIO())
+        return code, written, timeouts, err.getvalue()
 
-    def test_write_gets_only_what_loading_left(self):
-        code, calls, _ = self.run_send(0.3, 6)
-        self.assertEqual(code, 0)
-        self.assertTrue(5.4 < calls[0] < 5.75, calls)
+    def test_write_gets_what_loading_left(self):
+        code, written, timeouts, _ = self.run_send(0.3, 6)
+        self.assertEqual((code, len(written)), (0, 1))
+        self.assertTrue(5.4 < timeouts[0] < 5.75, timeouts)
 
-    def test_loading_past_the_deadline_sends_nothing(self):
-        code, calls, err = self.run_send(0.6, 0.5)
-        self.assertEqual((code, calls), (1, []))
-        self.assertIn("loading the sources used the --timeout 0.5s budget", err)
+    def test_timeout_too_small_for_the_reserve_is_a_usage_error(self):
+        code, written, _, err = self.run_send(0, 5.5)
+        self.assertEqual((code, written), (2, []))
+        self.assertIn("--timeout must be at least 6s (5s are reserved for the write)", err)
 
-    def test_less_than_the_write_minimum_left_sends_nothing(self):
-        # council round 2: 0.3 s of loading under --timeout 5.2 leaves 4.9 s, under the 5 s minimum
-        code, calls, err = self.run_send(0.3, 5.2)
-        self.assertEqual((code, calls), (1, []))
-        self.assertIn("the write needs at least 5s", err)
+    def test_slow_source_is_dropped_and_the_rest_is_sent(self):
+        # council round 3: [fixture file, slow source]; the slow one must not stop the write
+        start = time.monotonic()
+        code, written, timeouts, err = self.run_send(3, 6.5, sources=(B, "ssh:slow"))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(written[0].decode(), "Claude wk:63:100:%\nCodex wk:14:100:%")
+        self.assertIn("ssh:slow: timed out after 1.5s", err)
+        self.assertGreaterEqual(timeouts[0], 4.4)  # the reserve, less the 0.5 s grace at most
+        self.assertLess(time.monotonic() - start, 3)
 
 
 class TestClockAfterLoading(unittest.TestCase):
@@ -219,12 +241,28 @@ class TestClockAfterLoading(unittest.TestCase):
             clock, runner = self.slow_source("2026-11-28T10:00:30Z")
             sent, out = [], io.StringIO()
             with mock.patch("quotawatch.ble._now", lambda: clock[0]), \
-                    mock.patch("quotawatch.ble.send", lambda data, address=None, timeout=20: sent.append(data)), \
+                    mock.patch("quotawatch.ble._bleak_connect", fake_connect(sent)), \
                     contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(cli.main(argv, runner=runner, out=out), 0)
             written = out.getvalue() if argv[1] == "lines" else sent[0].decode()
             self.assertNotIn("Claude 5h", written)
             self.assertIn("Claude wk:62", written)
+
+    def test_ble_send_reads_the_clock_at_the_write(self):
+        # council round 3: the reset happens while scanning and connecting, after loading
+        clock, runner = self.slow_source("2026-11-28T08:00:00Z")  # loading takes no time
+        written = []
+
+        def connected():
+            clock[0] = at("2026-11-28T10:00:30Z")  # the 5h window reset at 10:00
+
+        with mock.patch("quotawatch.ble._now", lambda: clock[0]), \
+                mock.patch("quotawatch.ble._bleak_connect", fake_connect(written, on_connect=connected)), \
+                contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(cli.main(["ble", "send", "--source", "local"], runner=runner, out=io.StringIO()), 0)
+        body = written[0].decode()
+        self.assertNotIn("Claude 5h", body)
+        self.assertIn("Claude wk:62", body)
 
 
 class TestOptionalModules(unittest.TestCase):

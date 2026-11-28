@@ -267,6 +267,27 @@ class SendTest(unittest.TestCase):
             with self.assertRaisesRegex(ble.BleError, "bleak"):
                 ble.send(b"A:1:100:%")
 
+    def test_send_takes_bytes_or_a_callable_called_at_the_write(self):
+        import contextlib
+        events = []
+
+        def connect(address, timeout):
+            @contextlib.asynccontextmanager
+            async def session():
+                events.append("connected")
+
+                async def write(body):
+                    events.append(("write", body))
+                yield write
+            return session()
+
+        ble.send(b"A:1:100:%", connect=connect)
+        ble.send(lambda: (events.append("built"), b"B:2:100:%")[1], connect=connect)
+        self.assertEqual(events, ["connected", ("write", b"A:1:100:%"),
+                                  "connected", "built", ("write", b"B:2:100:%")])
+        with self.assertRaises(ble.BleError):  # an oversized late payload is still refused
+            ble.send(lambda: b"x" * 512, connect=connect)
+
     def test_rejects_oversized_before_import(self):
         with mock.patch.dict(sys.modules, {"bleak": None}):
             with self.assertRaises(ValueError):

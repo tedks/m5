@@ -171,38 +171,38 @@ def payload(wire_lines):
     return data
 
 
-def send(data, address=None, timeout=20):
-    """Write ``data`` to the QuotaWatch characteristic. UNTESTED against hardware.
+def send(data, address=None, timeout=20, *, connect=None):
+    """Write a payload to the QuotaWatch characteristic. UNTESTED against hardware.
 
-    Uses the optional ``bleak`` library (imported here, not at module load).
-    Without ``address``, scans for a device advertising SERVICE_UUID; the
-    firmware stops advertising while any central is connected, so a phone that
-    holds the connection makes the watch invisible here. Connects, writes with
-    response (the characteristic has only the WRITE property, and payloads
-    longer than the ATT MTU need a long write, which is only defined for
-    write-with-response), then disconnects. ``timeout`` bounds the whole
-    operation in seconds. Raises BleError on any failure.
+    ``data`` is the payload bytes, or a callable returning them, which is
+    called once the connection is up, immediately before the write, so what
+    is written reflects that instant rather than when the scan began.
+    ``connect(address, timeout)`` returns an async context manager that
+    scans (when ``address`` is None), connects, and yields an async
+    ``write(bytes)``; the default uses the optional ``bleak`` library
+    (imported here, not at module load). Tests inject their own.
+
+    Without ``address`` the default scans for a device advertising
+    SERVICE_UUID; the firmware stops advertising while any central is
+    connected, so a phone that holds the connection makes the watch invisible
+    here. It writes with response (the characteristic has only the WRITE
+    property, and payloads longer than the ATT MTU need a long write, which
+    is only defined for write-with-response), then disconnects. ``timeout``
+    bounds the whole operation in seconds. Raises BleError on any failure.
     """
-    if not isinstance(data, (bytes, bytearray)) or len(data) > MAX_PAYLOAD:
-        raise ValueError(f"data must be bytes of at most {MAX_PAYLOAD}; build it with payload()")
-    try:
-        import asyncio
-        from bleak import BleakClient, BleakScanner
-    except ImportError as e:
-        raise BleError("the 'bleak' package is required for 'ble send' "
-                       "(pip install bleak); see desktop/BLE.md") from e
+    def checked(body):
+        if not isinstance(body, (bytes, bytearray)) or len(body) > MAX_PAYLOAD:
+            raise ValueError(f"data must be bytes of at most {MAX_PAYLOAD}; build it with payload()")
+        return bytes(body)
+
+    if not callable(data):
+        data = checked(data)  # refused before bleak is imported
+    session = (connect or _bleak_connect)(address, timeout)
+    import asyncio
 
     async def run():
-        target = address
-        if target is None:
-            def advertises(_device, adv):
-                return SERVICE_UUID in [u.lower() for u in (adv.service_uuids or [])]
-            target = await BleakScanner.find_device_by_filter(advertises, timeout=timeout)
-            if target is None:
-                raise BleError("no QuotaWatch device advertising; is another central "
-                               "(the phone) connected to it?")
-        async with BleakClient(target, timeout=timeout) as client:
-            await client.write_gatt_char(QUOTA_CHAR_UUID, bytes(data), response=True)
+        async with session as write:
+            await write(checked(data() if callable(data) else data))
 
     try:
         asyncio.run(asyncio.wait_for(run(), timeout))
@@ -214,16 +214,43 @@ def send(data, address=None, timeout=20):
         raise BleError(f"BLE write failed: {e}") from e
 
 
+def _bleak_connect(address, timeout):
+    """The real scan / connect / write, through bleak."""
+    try:
+        from bleak import BleakClient, BleakScanner
+    except ImportError as e:
+        raise BleError("the 'bleak' package is required for 'ble send' "
+                       "(pip install bleak); see desktop/BLE.md") from e
+    import contextlib
+
+    @contextlib.asynccontextmanager
+    async def session():
+        target = address
+        if target is None:
+            def advertises(_device, adv):
+                return SERVICE_UUID in [u.lower() for u in (adv.service_uuids or [])]
+            target = await BleakScanner.find_device_by_filter(advertises, timeout=timeout)
+            if target is None:
+                raise BleError("no QuotaWatch device advertising; is another central "
+                               "(the phone) connected to it?")
+        async with BleakClient(target, timeout=timeout) as client:
+            async def write(body):
+                await client.write_gatt_char(QUOTA_CHAR_UUID, body, response=True)
+            yield write
+
+    return session()
+
+
 # --- command line -----------------------------------------------------------
 
 def _now():
     return datetime.now(timezone.utc)
 
 
-def _snapshot_lines(args, timeout=20):
-    """Load every source through quotawatch.source, merge them, and make lines
-    from the merged meters. A failed source is reported on stderr; the lines
-    come from the rest. Every source failing is an error (exit 1)."""
+def _load_view(args, timeout=20):
+    """Load every source through quotawatch.source and merge them. A failed
+    source is reported on stderr; the view holds the rest. Every source
+    failing is an error (exit 1)."""
     from . import merge, source
     specs = list(args.source or [])
     if getattr(args, "source_pos", None) is not None:
@@ -236,10 +263,15 @@ def _snapshot_lines(args, timeout=20):
         print(f"quotawatch ble: {spec}: {reason}", file=sys.stderr)
     if not snaps:
         raise ValueError("no source could be read")
-    # the clock is read after loading, just before the lines are built, so a
-    # reading that expired or went stale during a slow load is not sent
+    return merge.merge(snaps, errors, getattr(args, "now", None) or _now())
+
+
+def _lines_now(args, view):
+    """Wire lines for `view` as of the clock read here (or --now): the merge is
+    decided again at that instant, so nothing expired or stale meanwhile is sent."""
+    from . import merge
     now = getattr(args, "now", None) or _now()
-    return lines({"meters": merge.merge(snaps, errors, now)["meters"]}, now, limit=args.limit)
+    return lines({"meters": merge.reage(view, now)["meters"]}, now, limit=args.limit)
 
 
 def _out(args):
@@ -261,25 +293,38 @@ def _reporting(handler):
 @_reporting
 def _cmd_lines(args):
     out = _out(args)
-    for line in _snapshot_lines(args):
+    for line in _lines_now(args, _load_view(args)):
         out.write(line + "\n")
     return 0
 
 
-MIN_WRITE_SECONDS = 5  # the least of --timeout left for the scan, connect and write
+MIN_WRITE_SECONDS = 5  # of --timeout, reserved for the scan, connect and write
+MIN_LOAD_SECONDS = 1   # of --timeout, the least left for loading the sources
 
 
 @_reporting
 def _cmd_send(args):
-    # --timeout bounds the whole command: loading and the BLE write share one deadline.
+    # --timeout bounds the whole command. The write's reserve is set aside first
+    # and the sources load in what remains, so one slow source is dropped
+    # (and reported) rather than leaving nothing for the write.
+    if args.timeout < MIN_WRITE_SECONDS + MIN_LOAD_SECONDS:
+        print(f"quotawatch ble: --timeout must be at least {MIN_WRITE_SECONDS + MIN_LOAD_SECONDS}s "
+              f"({MIN_WRITE_SECONDS}s are reserved for the write)", file=sys.stderr)
+        return 2
     deadline = time.monotonic() + args.timeout
-    wire = _snapshot_lines(args, timeout=args.timeout)
+    view = _load_view(args, timeout=args.timeout - MIN_WRITE_SECONDS)
     remaining = deadline - time.monotonic()
-    if remaining < MIN_WRITE_SECONDS:  # a scan and connect need time of their own
-        raise BleError(f"loading the sources used the --timeout {args.timeout:g}s budget: "
-                       f"{max(0, remaining):.1f}s left, the write needs at least {MIN_WRITE_SECONDS}s")
-    send(payload(wire), address=args.address, timeout=remaining)
-    print(f"sent {len(wire)} line(s)", file=sys.stderr)
+    if remaining <= 0:
+        raise BleError(f"timed out after {args.timeout:g}s before sending")
+    sent = []
+
+    def build():  # called by send() with the connection up, just before the write
+        wire = _lines_now(args, view)
+        sent.append(len(wire))
+        return payload(wire)
+
+    send(build, address=args.address, timeout=remaining)
+    print(f"sent {sent[0]} line(s)", file=sys.stderr)
     return 0
 
 

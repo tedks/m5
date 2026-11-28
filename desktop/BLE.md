@@ -29,7 +29,7 @@ python3 -m quotawatch.ble send --address AA:BB:CC:DD:EE:FF snapshot.json
 
 Once `quotawatch` (cli.py) exists, the same commands are `quotawatch ble
 lines` and `quotawatch ble send`. Options: `--limit N` (0..12, default 6),
-`--address ADDR` (skip the scan), `--timeout S` (the whole `send`: loading the sources and the write, default 20; a slow source leaves less for the scan, and if under 5 s is left after loading, nothing is sent and `send` exits 1 saying loading used the budget),
+`--address ADDR` (skip the scan), `--timeout S` (the whole `send`, default 20: 5 s are reserved for the scan, connect and write, and the sources load in the rest, so a slow source is dropped and reported while the others are sent; at least 6; the lines are built after the connection is up, just before the write, so a reading that resets or goes stale during the scan is not written),
 and a hidden `--now TIME` that fixes the clock for tests. Under `cli.py` the
 commands read `-` from and print to the streams `cli.py` passes in.
 
