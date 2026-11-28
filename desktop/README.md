@@ -18,6 +18,87 @@ python3 -m quotawatch board --watch 30    # redraw every 30 s, e.g. in a tmux pa
 python3 -m quotawatch snapshot            # the merged view as JSON
 ```
 
+## Install
+
+Every route is opt-in: this repository installs, enables and starts
+nothing, and a host that does none of the below is unaffected by it.
+
+**1. Symlink launcher and plain systemd units** (no build, no Home Manager):
+
+```sh
+ln -s ~/Projects/m5/master/desktop/bin/quotawatch ~/.bin/quotawatch
+~/.bin/quotawatch bar                       # runs the checkout's copy, no install step
+
+# optional: timers (the units expect the launcher at ~/.bin/quotawatch)
+mkdir -p ~/.config/systemd/user ~/.config/quotawatch
+ln -s ~/Projects/m5/master/desktop/systemd/quotawatch-bar.{service,timer} ~/.config/systemd/user/
+echo 'QUOTAWATCH_SOURCES=ssh:framework0' > ~/.config/quotawatch/env   # optional; default local
+systemctl --user daemon-reload
+systemctl --user enable --now quotawatch-bar.timer
+```
+
+`bin/quotawatch` resolves its own path through symlinks and puts this
+directory first on `sys.path`, so it needs only `python3` (3.11+) on PATH.
+`~/.config/quotawatch/env` is optional; it is read by both services and may
+also override their `PATH` (set in the units to `~/.bin`, `~/.local/bin`,
+the Nix profiles and the usual system directories, because the user
+manager's default PATH has none of the first ones and `local` needs
+`token-usage`). The unit files' comments explain the timeouts: a hung
+source cannot leave a stale line (a killed run rewrites the file as
+`quota ? ~`), a tick during a run joins it instead of starting another,
+and there is no wait for the network at login (unreachable hosts show as
+`~` until the next tick). The units assume `$HOME` has no spaces.
+
+The BLE pair (`quotawatch-ble.{service,timer}`, every 5 minutes) needs the
+`quotawatch.ble` module and `bleak` for that python3. It pipes
+`$QUOTAWATCH_BLE_SNAPSHOT_CMD` (default `token-usage snapshot --panes`; set
+it in the env file, e.g. to an `ssh HOST token-usage snapshot --panes`)
+into `quotawatch ble send --source -`, plus `--address
+$QUOTAWATCH_BLE_ADDRESS` when that is set. It does not use `quotawatch
+snapshot`: `ble send` takes one `quota-snapshot/1` document, and the merged
+view that `snapshot` prints is rejected.
+
+**2. Nix**, without installing anything:
+
+```sh
+nix run github:tedks/m5#quotawatch -- bar
+nix build github:tedks/m5#quotawatch      # ./result/bin/quotawatch
+```
+
+The package is standard library only and runs the tests below in its check
+phase. `quotawatch.override { withBle = true; }` adds bleak;
+`withScrape = true` adds PyGObject, WebKitGTK 4.1 and the GTK wrapper
+environment for the scraper. The build source is `desktop/` plus
+`companion/app/src/test/resources/fixtures/` (the scraper tests read the
+Android fixtures).
+
+**3. Home Manager module** (`homeManagerModules.quotawatch`, also
+`.default`; options under `programs.quotawatch`, every `enable` false by
+default):
+
+```nix
+# flake inputs: m5.url = "github:tedks/m5";
+{ inputs, ... }: {
+  imports = [ inputs.m5.homeManagerModules.quotawatch ];
+  programs.quotawatch = {
+    enable = true;                  # alone: installs the package, nothing else
+    sources = [ "ssh:framework0" ]; # default [ "local" ]
+    bar.enable = true;              # user service + timer: bar --write every bar.interval (60) s
+    # ble.enable = true;            # user service + timer: ble send every ble.interval (300) s
+    # ble.address = "AA:BB:CC:DD:EE:FF";   # default null: scan
+    # ble.snapshotCommand = "ssh framework0 token-usage snapshot --panes";
+  };
+}
+```
+
+The units match the plain ones above (Nix store paths instead of `~/.bin`,
+`QUOTAWATCH_SOURCES` from `sources`). The default `package` is built with
+your `pkgs` and includes bleak exactly when `ble.enable` is set. There is no
+i3status option; add the `read_file` block below to your i3status config
+yourself. The module was evaluated against Home Manager 26.05 with
+everything off, with `enable` alone and with each timer on; it has not been
+activated on a real host.
+
 ## Sources
 
 Each command takes repeatable `--source SPEC`; without it,
@@ -80,14 +161,12 @@ unreadable one "error read"; that `format_bad` replaces those messages is
 from the man page's example, not from running i3status. Nothing here was run
 under a live i3status.
 
-Then keep the file fresh, e.g. from a shell started with the session:
+Then keep the file fresh: the `quotawatch-bar` timer (see "Install") runs
+`bar --write` every minute, or, from a shell started with the session:
 
 ```sh
-while :; do (cd ~/Projects/m5/master/desktop && python3 -m quotawatch bar --write); sleep 60; done
+while :; do ~/.bin/quotawatch bar --write; sleep 60; done
 ```
-
-or a systemd user timer that runs `python3 -m quotawatch bar --write` every
-minute. Nothing is installed by this repository.
 
 `bar --write` replaces the file atomically (mode 0600; a missing
 `quotawatch/` directory is created mode 0700) and always leaves a line, even
@@ -139,6 +218,11 @@ exits 2.
 ```sh
 cd desktop && python3 -m unittest discover -s tests -v
 ```
+
+`tests/test_packaging.py` covers the launcher (through a symlink), the unit
+files (parsed, plus the bar's `ExecStopPost` line run against a temporary
+directory), `pyproject.toml` and the Home Manager module's defaults (as
+text; Nix is not needed to run the tests).
 
 No network, ssh or provider calls: commands go through an injected runner,
 and the Unix socket test serves a fixture from an in-test HTTP server.
