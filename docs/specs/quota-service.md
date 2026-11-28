@@ -109,7 +109,7 @@ it does not know.
   "host": "short hostname of the service",
   "window_minutes": 60,                  // the trailing window seats are measured over
   "store": {"scanned": bool,             // false with --no-scan
-            "age_seconds": int|null},    // since the store last took in transcripts
+            "age_seconds": int|null},    // since the last completed scan; see below
   "meters": [Meter],                     // sorted by id
   "posture": Posture|null,               // token-usage posture, verbatim; null when unavailable
   "seats": [Seat],                       // sorted by cached tokens, largest first
@@ -118,6 +118,29 @@ it does not know.
   "errors": {"<part>": "reason"}         // parts that could not be built; the rest is still valid
 }
 ```
+
+`store.age_seconds` is the time since the service last **completed a scan**
+of its sources, whether or not that scan found new data: an idle host with a
+running scan timer reads as fresh. `null` means the store has never been
+scanned or its state cannot be read. Storing an observation is not a scan and
+does not reset it.
+
+`errors` keys name the part that failed by its top-level key, optionally
+followed by a detail: `posture`, `seats`, `incidents`, `meters.anthropic`
+(a reader's source error), `meters.burn` (no calibration history),
+`seats.panes` (pane lookup failed). A part named in `errors` without a detail
+is empty or null because it failed, not because there was nothing to report.
+
+**Exit status.** `token-usage snapshot` exits 0 and prints a valid object
+whenever one can be built, with failed parts named in `errors`. It exits
+nonzero only when it prints no valid object (unreadable config, unreadable
+store directory), with the reason on stderr.
+
+**No reader waits on a scan.** `snapshot --no-scan`, `posture --no-scan` and
+the daemon's `GET /v1/snapshot` read the store without taking its lock (state
+is replaced atomically; turn files are append-only), so a long scan, including
+the daemon's timed rescan, cannot delay them. Only commands that scan or
+store an observation take the lock.
 
 **Meter**
 
@@ -204,8 +227,8 @@ Claude 5h     91%    4.5     7.0   2h00m    3m   ! exhausts before reset
 Claude wk     62%    0.4     0.3   4d02h    3m
 Codex wk      15%    0.6      –    5d18h   41m
 PROJECT/SEAT           PANE  MODEL        TURNS/h  CACHED/h  CTX   SHARE
-chaos                                        410     71.2M          64%
-  speech-lane-a        %212  opus-5-5        310     58.0M   190k   52%  ! turns cached
+webapp                                       410     71.2M          64%
+  webapp-lane-a        %212  opus-5-5        310     58.0M   190k   52%  ! turns cached
   ...
 ```
 
