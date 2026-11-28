@@ -1,0 +1,22 @@
+id: m5-qd-inventory-wording
+title: contract.py privacy inventory groups host and source with names that take the
+  ~hash suffix
+desc: 'Council round 3639baf563e4 on PR #29, Anthropic seat, nit: the module docstring''s
+  label bullet says host, project, worktree, model and a meter''s source may end in
+  ''~'' and 8 hex digits. Only project, worktree and model follow that rule; host
+  forbids ''~'' and source admits it anywhere. Reword at the next change to contract.py
+  (a wording-only edit still changes the file''s sha256, which the quota service pins,
+  so it was not worth a re-vendor on its own).'
+type: task
+component: desktop
+release:
+reporter: Ted Smith <tedks@riseup.net>
+status: unstarted
+disposition:
+creation_time: 2026-11-28T08:49:13-00:00
+references: []
+log_events:
+- time: 2026-11-28T08:49:13-00:00
+  who: Ted Smith
+  what: created
+  comment: ""
