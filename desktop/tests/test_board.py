@@ -1,7 +1,7 @@
 import copy
 import unittest
 
-from helpers import A, B, NULLS, at, fixture
+from helpers import A, B, NULLS, at, fixture, with_meters
 from quotawatch import board, contract
 from quotawatch.merge import merge
 
@@ -82,6 +82,13 @@ class TestBoard(unittest.TestCase):
         for evidence in ("0.616", "scores", "staleness", "newest"):
             self.assertNotIn(evidence, text)
 
+    def test_posture_stale_evidence(self):
+        snap = copy.deepcopy(self.a)
+        snap["posture"]["staleness"]["stale"] = True
+        header = board.render(merge([contract.validate_snapshot(snap)], [], NOW), NOW, width=300).splitlines()[0]
+        self.assertTrue(header.endswith("· gated anthropic (stale evidence)"), header)
+        self.assertNotIn("stale evidence", self.text)
+
     def test_null_heavy_snapshot(self):
         text = board.render(merge([fixture(NULLS)], [], NOW), NOW)
         self.assertIn("nullhost · never scanned (read without scanning) · "
@@ -121,9 +128,9 @@ class TestBoard(unittest.TestCase):
         self.assertIn("  seats unavailable: transcript scan failed", text)
 
     def test_used_rounds_half_up(self):
-        snap = copy.deepcopy(self.a)
-        snap["meters"][0]["used_percent"] = 90.5
-        text = board.render(merge([contract.validate_snapshot(snap)], [], NOW), NOW)
+        meters = [dict(m, used_percent=90.5) if m["id"] == "anthropic.five_hour" else m
+                  for m in self.a["meters"]]
+        text = board.render(merge([with_meters(self.a, meters)], [], NOW), NOW)
         self.assertIn("Claude 5h         91%", text)
 
     def test_all_failed(self):

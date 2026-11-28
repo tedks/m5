@@ -16,17 +16,17 @@
  ],
  "posture": null,
  "seats": [
-  {"session": "s/sub", "provider": "openai", "model": "", "project": "", "worktree": "",
+  {"session": "s/sub", "provider": "openai", "model": "unknown", "project": "misc", "worktree": "",
    "pane": null, "live": false, "first": "2026-11-28T07:10:00Z", "last": "2026-11-28T07:20:00Z",
    "turns_per_hour": 0, "cached_per_hour": 0, "uncached_per_hour": 0, "output_per_hour": 0,
    "avg_context": 0, "cached_share": 0, "incidents": ["broad"]}
  ],
  "projects": [],
  "incidents": [
-  {"key": "k", "condition": "broad", "phase": "breach", "since": "2026-11-28T07:30:00Z",
-   "recovered": null, "session": null, "project": null, "model": null, "pane": null, "detail": null},
-  {"key": "k2", "condition": "turns", "phase": "recovered", "since": "2026-11-28T06:30:00Z",
-   "recovered": "2026-11-28T07:10:00Z", "session": null, "project": null, "model": null, "pane": null, "detail": null}
+  {"key": "orphan|broad", "condition": "broad", "phase": "breach", "since": "2026-11-28T07:30:00Z",
+   "recovered": null, "session": "orphan", "project": null, "model": null, "pane": null, "detail": null},
+  {"key": "gone|turns", "condition": "turns", "phase": "recovered", "since": "2026-11-28T06:30:00Z",
+   "recovered": "2026-11-28T07:10:00Z", "session": "gone", "project": null, "model": null, "pane": null, "detail": null}
  ],
  "errors": {"seats": "partial", "posture": "token-usage posture failed"}
 }

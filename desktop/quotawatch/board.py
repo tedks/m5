@@ -80,7 +80,7 @@ def _host_lines(h):
     p = h.get("posture")
     if "posture" in errors:
         posture = f"posture unavailable: {errors['posture']}"
-    elif isinstance(p, dict):  # the spec lets a frontend show provider, reason and gated only
+    elif isinstance(p, dict):  # the spec lets a frontend show provider, reason, gated and staleness.stale
         posture = f"prefer {p.get('provider') or '?'}"
         if p.get("reason"):
             posture += f" ({p.get('reason')})"
@@ -88,6 +88,9 @@ def _host_lines(h):
         gated = [k for k, v in sorted(gated.items()) if v is True] if isinstance(gated, dict) else []
         if gated:
             posture += " · gated " + ", ".join(gated)
+        staleness = p.get("staleness")
+        if isinstance(staleness, dict) and staleness.get("stale") is True:
+            posture += " (stale evidence)"
     else:
         posture = "posture unavailable"
     lines = [(f"{h.get('host')} · {store} · {posture}", "yellow" if h.get("store_stale") else None)]

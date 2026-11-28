@@ -95,15 +95,43 @@ class TestMerge(unittest.TestCase):
             m = by_id(merge(order, [], self.now))["anthropic.five_hour"]
             self.assertEqual((m["used_percent"], m["host"]), (93.0, "high"))
 
+    def two(self, name_a, ma, name_b, mb):
+        return (with_meters(dict(self.b, host=name_a), [ma]), with_meters(dict(self.b, host=name_b), [mb]))
+
+    def winner(self, snaps, mid="anthropic.five_hour"):
+        results = {(by_id(merge(order, [], self.now))[mid]["host"]) for order in (snaps, snaps[::-1])}
+        self.assertEqual(len(results), 1, "winner depends on source order")
+        return results.pop()
+
+    def test_tie_live_beats_expired_before_percent(self):
+        five = self.a["meters"][0]
+        expired = meter(five, used_percent=99.0, resets_at="2026-11-28T08:00:10Z")
+        live = meter(five, used_percent=50.0)
+        self.assertEqual(self.winner(self.two("x", expired, "y", live)), "y")
+
+    def test_tie_later_reset_then_first_host_name(self):
+        five = self.a["meters"][0]
+        early = meter(five, resets_at="2026-11-28T09:59:00Z")
+        self.assertEqual(self.winner(self.two("x", early, "y", five)), "y")
+        self.assertEqual(self.winner(self.two("zeta", five, "alpha", five)), "alpha")
+
+    def test_borrowed_burn_verdict_recomputed_for_the_winner(self):
+        # a measured 0.387 %/h at 62%: 38/0.387 h exceeds a's time to reset, so a says False.
+        # b's newer 63% reading with the same burn reaches 100% before the reset: True.
+        a = with_meters(self.a, [dict(m, burn_pct_per_hour=0.387) if m["id"] == "anthropic.seven_day" else m
+                                 for m in self.a["meters"]])
+        self.assertFalse(by_id(merge([a], [], self.now))["anthropic.seven_day"]["exhausts_before_reset"])
+        m = by_id(merge([a, self.b], [], self.now))["anthropic.seven_day"]
+        self.assertEqual((m["host"], m["burn_host"], m["burn_pct_per_hour"], m["exhausts_before_reset"]),
+                         ("agenthost-b", "agenthost-a", 0.387, True))
+
     def test_reading_from_the_future_is_not_eligible_and_is_reported(self):
         # host b's clock runs 400 s ahead: its weekly reading must not mask host a's
         week = self.a["meters"][1]
         skewed = copy.deepcopy(self.b)
         skewed["generated_at"] = "2026-11-28T08:07:00Z"
-        skewed["meters"] = [meter(week, used_percent=10.0, observed_at="2026-11-28T08:07:10Z",
-                                  age_seconds=-10, seconds_to_reset=352380, burn_pct_per_hour=None,
-                                  exhausts_before_reset=None)]
-        skewed = contract.validate_snapshot(skewed)
+        skewed = with_meters(skewed, [meter(week, used_percent=10.0, observed_at="2026-11-28T08:07:10Z",
+                                            burn_pct_per_hour=None)])
         v = merge([self.a, skewed], [], at("2026-11-28T08:00:30Z"))
         m = by_id(v)["anthropic.seven_day"]
         self.assertEqual((m["used_percent"], m["host"]), (62.0, "agenthost-a"))
@@ -150,6 +178,16 @@ class TestMerge(unittest.TestCase):
                     contract.validate_snapshot(doc, strict=True)
                     for m in reage(view, t)["meters"]:
                         self.assertEqual(m["stale"], contract.is_stale(at(m["observed_at"]), t))
+                        if m["expired"] or m["resets_at"] is None:
+                            self.assertIsNone(m["allowance_pct_per_hour"])
+                        else:
+                            left = (at(m["resets_at"]) - t).total_seconds()
+                            self.assertAlmostEqual(m["allowance_pct_per_hour"], contract.allowance(
+                                m["used_percent"], left, m["window_minutes"]), places=3)
+                        if not m["expired"]:
+                            self.assertEqual(m["exhausts_before_reset"], contract.exhausts(
+                                m["used_percent"], m["burn_pct_per_hour"], at(m["observed_at"]),
+                                at(m["resets_at"]) if m["resets_at"] else None))
 
 
 if __name__ == "__main__":

@@ -20,9 +20,10 @@ snapshot`); it is not a contract and may change with the frontend.
   }
 
 Rules (docs/specs/quota-service.md, "Several hosts"):
-- Meters are account-wide. Per id the reading with the newest observed_at
-  wins; on a tie the higher used_percent (an expired reading counts as -1);
-  on a further tie the earlier source.
+- Meters are account-wide. Per id the winner is, in order: the newest
+  observed_at; a live reading over one expired at `now`; the higher
+  used_percent; the later resets_at; the host whose name sorts first. The
+  result does not depend on source order.
 - A reading observed more than MAX_FUTURE_SECONDS after `now` is not
   eligible: it is left out and named in its host's errors as
   `meters.<id>`, so one skewed clock cannot mask the other hosts.
@@ -30,12 +31,16 @@ Rules (docs/specs/quota-service.md, "Several hosts"):
   When the winner has no burn, both come from the freshest other eligible
   reading of the same window (same id and resets_at) that has one;
   `burn_host` names the host they came from (null when there is no burn).
+  exhausts_before_reset is then contract.exhausts() of that burn with the
+  winner's own percent and times, never the donor's verdict.
 - Two snapshots from the same `host` name are the same counts twice; only the
   one generated last is kept.
 - Ages are recomputed from absolute times (observed_at, resets_at,
   generated_at), so reage() is idempotent and a re-aged meter satisfies the
   contract's derived-field rules relative to `now`: expired exactly when
-  resets_at <= now, and then carrying only its times. Ages are not clamped,
+  resets_at <= now, and then carrying only its times; otherwise
+  allowance_pct_per_hour = contract.allowance() (null without a reset) and
+  exhausts_before_reset = contract.exhausts(), which does not depend on now. Ages are not clamped,
   so they can be slightly negative under clock skew, as the contract allows.
 - A meter is stale per contract.is_stale (older than 6 h at `now`). A store
   whose last completed scan is older than 20 minutes, or that was never
@@ -43,7 +48,7 @@ Rules (docs/specs/quota-service.md, "Several hosts"):
 """
 from datetime import datetime, timezone
 
-from .contract import MAX_FUTURE_SECONDS, is_stale, parse_time
+from .contract import MAX_FUTURE_SECONDS, allowance, exhausts, is_stale, parse_time
 
 STALE_STORE_SECONDS = 20 * 60
 _DERIVED = ("used_percent", "seconds_to_reset", "allowance_pct_per_hour",
@@ -70,11 +75,16 @@ def refresh_meter(meter, now):
     if m.get("expired"):
         m.update(dict.fromkeys(_DERIVED))
         m["burn_host"] = None
-    elif resets is not None:
-        left = (resets - now).total_seconds()
-        m["seconds_to_reset"] = int(left)
-        if m.get("used_percent") is not None:
-            m["allowance_pct_per_hour"] = round((100 - m["used_percent"]) / (left / 3600), 3)
+    elif m.get("used_percent") is not None:  # live; the contract guarantees a percent
+        used = m["used_percent"]
+        if resets is None:
+            m["seconds_to_reset"] = m["allowance_pct_per_hour"] = None
+        else:
+            left = (resets - now).total_seconds()
+            m["seconds_to_reset"] = int(left)
+            m["allowance_pct_per_hour"] = round(allowance(used, left, m.get("window_minutes")), 3)
+        if observed is not None:
+            m["exhausts_before_reset"] = exhausts(used, m.get("burn_pct_per_hour"), observed, resets)
     m["stale"] = observed is None or is_stale(observed, now)
     return m
 
@@ -101,30 +111,34 @@ def reage(view, now):
     return v
 
 
-def _rank(m):
+def _rank(m, now):
+    resets = parse_time(m["resets_at"])
+    live = not m["expired"] and not (resets is not None and resets <= now)
     used = m["used_percent"]
-    return parse_time(m["observed_at"]), -1 if used is None else used
+    return (parse_time(m["observed_at"]), live, -1 if used is None else used,
+            resets or datetime.min.replace(tzinfo=timezone.utc))
 
 
-def _pick_meters(readings):
-    """readings: eligible meter dicts with `host`, in source order -> {id: winner}."""
+def _pick_meters(readings, now):
+    """readings: eligible meter dicts with `host` -> {id: winner}."""
     by_id = {}
     for m in readings:
         by_id.setdefault(m["id"], []).append(m)
     winners = {}
     for mid, group in by_id.items():
-        best = group[0]
-        for m in group[1:]:
-            if _rank(m) > _rank(best):
-                best = m
+        group.sort(key=lambda m: m["host"])  # max() keeps the first of equals: the first name
+        best = max(group, key=lambda m: _rank(m, now))
         best = dict(best, burn_host=best["host"] if best["burn_pct_per_hour"] is not None else None)
         if best["burn_pct_per_hour"] is None:
             donors = [m for m in group if m is not best and m["burn_pct_per_hour"] is not None
                       and m["resets_at"] == best["resets_at"] and m["resets_at"] is not None]
             if donors:
                 d = max(donors, key=lambda m: parse_time(m["observed_at"]))
-                best.update(burn_pct_per_hour=d["burn_pct_per_hour"],
-                            exhausts_before_reset=d["exhausts_before_reset"], burn_host=d["host"])
+                best.update(burn_pct_per_hour=d["burn_pct_per_hour"], burn_host=d["host"],
+                            exhausts_before_reset=exhausts(
+                                best["used_percent"], d["burn_pct_per_hour"],
+                                parse_time(best["observed_at"]), parse_time(best["resets_at"]))
+                            if best["used_percent"] is not None else None)
         winners[mid] = best
     return winners
 
@@ -161,7 +175,7 @@ def merge(snapshots, errors, now):
         projects += [dict(p, host=name) for p in snap["projects"]]
         incidents += [dict(i, host=name) for i in snap["incidents"]]
 
-    meters = _pick_meters(readings)
+    meters = _pick_meters(readings, now)
     view = {
         "view": "quotawatch-view",
         "cached_share_scope": "host",
