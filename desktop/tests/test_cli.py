@@ -28,13 +28,13 @@ class TestCli(unittest.TestCase):
 
     def test_bar_stdout_golden(self):
         code, out = self.run_cli(["bar", "--source", A, "--source", "file:" + B])
-        self.assertEqual((code, out), (0, "C 5h 91% 1h59m · X wk 15% 5d17h · G 3p 100% 3d13h !2 ~ 08:00\n"))
+        self.assertEqual((code, out), (0, "C 5h 91% 1h59m · X wk 15% 5d17h · G 3p 100% 3d13h !2 ~ Sat 08:00\n"))
 
     def test_bar_no_clock_and_zone(self):
         code, out = self.run_cli(["bar", "--no-clock", "--source", A])
         self.assertEqual(out, "C 5h 91% 1h59m · X wk 15% 5d17h · G 3p 100% 3d13h !2\n")
         code, out = self.run_cli(["bar", "--source", A], tz=timezone(timedelta(hours=-8)))
-        self.assertTrue(out.endswith("!2 00:00\n"), out)
+        self.assertTrue(out.endswith("!2 Sat 00:00\n"), out)
 
     def test_bar_write_all_failed_still_writes(self):
         with tempfile.TemporaryDirectory() as d:
@@ -43,7 +43,7 @@ class TestCli(unittest.TestCase):
                                      runner=failing)
             self.assertEqual((code, out), (0, ""))
             with open(path) as f:
-                self.assertEqual(f.read(), "quota ? ~ 08:00")
+                self.assertEqual(f.read(), "quota ? ~ Sat 08:00")
 
     def test_bar_write_default_path(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": d}):
@@ -58,7 +58,7 @@ class TestCli(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     self.run_cli(["bar", "--write", path, "--source", A])
             with open(path) as f:
-                self.assertEqual(f.read(), "quota ? ~ 08:00")
+                self.assertEqual(f.read(), "quota ? ~ Sat 08:00")
 
     def test_snapshot_and_board_exit_codes(self):
         code, out = self.run_cli(["snapshot", "--source", "ssh:a"], runner=failing)
@@ -94,7 +94,7 @@ class TestCli(unittest.TestCase):
             self.assertEqual(code, 2)
             self.assertIn("at most 64 sources, got 65", err.getvalue())
             with open(path) as f:
-                self.assertEqual(f.read(), "quota ? ~ 08:00")
+                self.assertEqual(f.read(), "quota ? ~ Sat 08:00")
 
     def test_stdin_source(self):
         with open(A, "rb") as f:
@@ -195,7 +195,7 @@ class TestClockAfterLoading(unittest.TestCase):
     def test_bar_past_a_reset_during_loading(self):
         line = self.bar("2026-11-28T10:00:30Z")  # the 5h window reset at 10:00
         self.assertNotIn("5h 91%", line)
-        self.assertTrue(line.rstrip().endswith(" 10:00"), line)
+        self.assertTrue(line.rstrip().endswith(" Sat 10:00"), line)
 
     def test_bar_past_the_stale_boundary_during_loading(self):
         line = self.bar("2026-11-28T13:19:01Z")  # Codex weekly observed 07:19:00

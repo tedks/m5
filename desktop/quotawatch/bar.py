@@ -1,6 +1,6 @@
 """The i3status segment: one short line of plain text.
 
-  C 5h 91% 2h00m · X wk 15% 5d18h · G 3p 100% 3d13h !2 ~ 08:00
+  C 5h 91% 2h00m · X wk 15% 5d18h · G 3p 100% 3d13h !2 ~ Sat 08:00
 
 Per provider (C anthropic, X openai, G google; github meters are not shown)
 the tightest fresh meter: the highest used_percent among meters that are not
@@ -19,15 +19,19 @@ missing account-wide one. When another host does supply a fresh
 account-wide reading, that reading is shown (meters are account-wide) and
 the failing host's error sets `~`. `!N` counts open (phase breach)
 incidents. `~` means a source failed, a host's store is older than 20
-minutes (or of unknown age), or a host reported any error. With nothing to
+minutes (or of unknown age), or a host reported an error in a part the bar
+shows: `store`, `meters` (bare or with a provider or meter id, but not
+`meters.burn`) or `incidents`. Errors in seats, projects or the posture
+appear on the board only. With nothing to
 show at all the line is `quota ?` plus those markers.
 
-The line ends with the local wall-clock time it was rendered, ` HH:MM`, so a
-writer that stopped leaves a visibly old time behind (`clock=False` omits
-it; `tz` fixes the zone, default the local one).
+The line ends with the local weekday and time it was rendered, ` Sat 14:05`
+(fixed English weekday names), so a writer that stopped leaves a visibly old
+marker behind; only one dead for exactly a week looks current again.
+`clock=False` omits it; `tz` fixes the zone, default the local one.
 
 The text is ASCII apart from the middle dot and the ellipsis, has no quotes
-or backslashes, and is at most MAX_LEN characters. To fit, durations go
+or backslashes, and is at most MAX_LEN characters (MAX_LEN, 64). To fit, durations go
 first, then whole provider groups from the right (google, then openai, then
 anthropic), replaced by one `…`, then the incident count. The `~` marker and
 the clock are never dropped, and nothing is cut inside a group.
@@ -40,7 +44,8 @@ from . import merge
 from .contract import is_scoped
 
 LETTERS = (("anthropic", "C"), ("openai", "X"), ("google", "G"))
-MAX_LEN = 60
+MAX_LEN = 64  # about 60: room for every group with durations plus "!N ~ Sat 14:05"
+WEEKDAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")  # fixed English, not the locale's
 SEP = " · "
 YELLOW, RED = "#FFFF00", "#FF0000"
 
@@ -85,7 +90,9 @@ def tightest(meters):
 def _troubled(view, provider):
     """Some host names `meters.<provider>` in its errors (its reader failed), or
     a reading of `provider` was dropped as too far ahead of the clock."""
-    return (any(f"meters.{provider}" in (h.get("errors") or {}) for h in view["hosts"])
+    def names(key):  # meters.<provider>, or with a detail after it (meters.anthropic.statusline)
+        return key == f"meters.{provider}" or key.startswith(f"meters.{provider}.")
+    return (any(names(k) for h in view["hosts"] for k in (h.get("errors") or {}))
             or any(d.get("provider") == provider for d in view.get("dropped", ())))
 
 
@@ -116,12 +123,26 @@ def _markers(view):
     """(incident marker or '', stale marker or '')."""
     open_ = sum(1 for i in view["incidents"] if i.get("phase") == "breach")
     stale = (bool(view["failed"]) or any(h.get("store_stale") for h in view["hosts"])
-             or any(h.get("errors") for h in view["hosts"]))
+             or any(_alarming(k) for h in view["hosts"] for k in (h.get("errors") or {})))
     return (f"!{open_}" if open_ else ""), ("~" if stale else "")
 
 
+def _alarming(key):
+    """Errors in the parts the bar shows set '~': store, meters (bare, or with a
+    provider or meter id) and incidents. meters.burn (no calibration history,
+    normal on a new host), seats*, projects* and posture do not: the board
+    shows them, and a marker that never clears would mean nothing."""
+    top, _, rest = key.partition(".")
+    if top in ("store", "incidents"):
+        return True
+    return top == "meters" and rest.split(".", 1)[0] != "burn"
+
+
 def clock_text(now, tz=None):
-    return now.astimezone(tz).strftime("%H:%M")
+    """'Sat 14:05': local weekday and time. A writer dead for exactly a whole
+    week shows a plausible marker again; that is the stated residual limit."""
+    local = now.astimezone(tz)
+    return f"{WEEKDAYS[local.weekday()]} {local:%H:%M}"
 
 
 def _line(groups, cut, incidents, stale, tail, with_durations=False):
@@ -139,7 +160,7 @@ def _fit(parts, incidents, stale, tail):
         t = _line(parts[:keep], keep < len(parts), incidents, stale, tail)
         if len(t) <= MAX_LEN:
             return t
-    return _line([], bool(parts), "", stale, tail)  # '… ~ HH:MM' always fits
+    return _line([], bool(parts), "", stale, tail)  # '… ~ Sat 14:05' always fits
 
 
 def segment(view, now, clock=True, tz=None):

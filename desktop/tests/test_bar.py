@@ -3,6 +3,7 @@ import os
 import stat
 import tempfile
 import unittest
+from unittest import mock
 from datetime import timedelta, timezone
 
 from helpers import A, B, NULLS, at, fixture, meter, with_meters
@@ -33,17 +34,17 @@ class TestSegment(unittest.TestCase):
     def test_golden_host_a(self):
         now = at("2026-11-28T08:00:00Z")
         self.assertEqual(seg(view([self.a], now), now),
-                         "C 5h 91% 2h00m · X wk 15% 5d18h · G 3p 100% 3d13h !2 08:00")
+                         "C 5h 91% 2h00m · X wk 15% 5d18h · G 3p 100% 3d13h !2 Sat 08:00")
 
     def test_golden_merged(self):
         now = at("2026-11-28T08:00:30Z")
         # host b's store is 45 min old: '~'
         self.assertEqual(seg(view([self.a, self.b], now), now),
-                         "C 5h 91% 1h59m · X wk 15% 5d17h · G 3p 100% 3d13h !2 ~ 08:00")
+                         "C 5h 91% 1h59m · X wk 15% 5d17h · G 3p 100% 3d13h !2 ~ Sat 08:00")
 
     def test_host_b_alone(self):
         now = at("2026-11-28T08:00:30Z")
-        self.assertEqual(seg(view([self.b], now), now), "C wk 63% 4d01h · X wk 14% 5d17h ~ 08:00")
+        self.assertEqual(seg(view([self.b], now), now), "C wk 63% 4d01h · X wk 14% 5d17h ~ Sat 08:00")
 
     def test_scoped_meter_shown_only_when_tighter(self):
         # after the 5h reset, the per-model weekly meter (66%) is tighter than the weekly (62%)
@@ -67,22 +68,22 @@ class TestSegment(unittest.TestCase):
 
     def test_all_expired_or_stale(self):
         now = at("2026-12-05T00:00:00Z")
-        self.assertEqual(seg(view([self.a], now), now), "C ? · X ? · G ? !2 ~ 00:00")
+        self.assertEqual(seg(view([self.a], now), now), "C ? · X ? · G ? !2 ~ Sat 00:00")
 
     def test_all_failed(self):
         now = at("2026-11-28T08:00:00Z")
         v = view([], now, [("ssh:a", "timed out"), ("ssh:b", "exit 255: x")])
-        self.assertEqual(seg(v, now), "quota ? ~ 08:00")
+        self.assertEqual(seg(v, now), "quota ? ~ Sat 08:00")
         self.assertEqual(block(v, now)["color"], None)
 
     def test_one_failed_host_marks_stale(self):
         now = at("2026-11-28T08:00:00Z")
-        self.assertTrue(seg(view([self.a], now, [("ssh:b", "x")]), now).endswith("!2 ~ 08:00"))
+        self.assertTrue(seg(view([self.a], now, [("ssh:b", "x")]), now).endswith("!2 ~ Sat 08:00"))
 
     def test_github_only_snapshot(self):
         now = at("2026-11-28T08:00:00Z")
         # nulls fixture: github (not shown) and an expired openai meter
-        self.assertEqual(seg(view([fixture(NULLS)], now), now), "X ? !1 ~ 08:00")
+        self.assertEqual(seg(view([fixture(NULLS)], now), now), "X ? !1 ~ Sat 08:00")
 
     def test_length_bound(self):
         now = at("2026-11-28T08:00:00Z")
@@ -94,9 +95,9 @@ class TestSegment(unittest.TestCase):
         ])
         v = view([long], now, [("ssh:b", "x")])
         text = seg(v, now)
-        self.assertEqual(text, "C abcdefgh 91% · X abcdefghi 91% · … !2 ~ 08:00")
+        self.assertEqual(text, "C abcdefgh 91% · X abcdefghi 91% · … !2 ~ Sat 08:00")
         self.assertLessEqual(len(text), bar.MAX_LEN)
-        self.assertTrue(text.endswith("!2 ~ 08:00"), text)
+        self.assertTrue(text.endswith("!2 ~ Sat 08:00"), text)
         self.assertLessEqual(len(block(v, now)["short_text"]), bar.MAX_LEN)
 
 
@@ -111,7 +112,7 @@ class TestUnavailable(unittest.TestCase):
         snap["meters"] = [m for m in snap["meters"] if m["provider"] != "anthropic"]
         snap["errors"] = {"meters.anthropic": "reader failed"}
         text = seg(view([contract.validate_snapshot(snap)], self.now), self.now)
-        self.assertEqual(text, "C ? · X wk 15% 5d18h · G 3p 100% 3d13h !2 ~ 08:00")
+        self.assertEqual(text, "C ? · X wk 15% 5d18h · G 3p 100% 3d13h !2 ~ Sat 08:00")
 
     def test_failed_reader_on_one_host_while_another_reports_fresh(self):
         # host a's anthropic reader failed; host b reports anthropic freshly: b's number and '~'
@@ -120,7 +121,7 @@ class TestUnavailable(unittest.TestCase):
         a["errors"] = {"meters.anthropic": "reader failed"}
         now = at("2026-11-28T08:00:30Z")
         text = seg(view([contract.validate_snapshot(a), fixture(B)], now), now)
-        self.assertEqual(text, "C wk 63% 4d01h · X wk 15% 5d17h · G 3p 100% 3d13h !2 ~ 08:00")
+        self.assertEqual(text, "C wk 63% 4d01h · X wk 15% 5d17h · G 3p 100% 3d13h !2 ~ Sat 08:00")
 
     def test_failed_reader_on_both_hosts(self):
         snaps = []
@@ -132,7 +133,7 @@ class TestUnavailable(unittest.TestCase):
         now = at("2026-11-28T08:00:30Z")
         text = seg(view(snaps, now), now)
         self.assertTrue(text.startswith("C ? · X wk 15%"), text)
-        self.assertTrue(text.endswith(" ~ 08:00"), text)
+        self.assertTrue(text.endswith(" ~ Sat 08:00"), text)
 
     def test_only_scoped_fresh_is_question_mark(self):
         # every anthropic account-wide reading expired; the scoped weekly Fable one is still fresh
@@ -150,11 +151,37 @@ class TestUnavailable(unittest.TestCase):
         self.assertNotIn("Fable", text)
         self.assertIn(" ~ ", text)
 
-    def test_any_host_error_sets_the_stale_marker(self):
+    def test_stale_marker_by_error_class(self):
+        # council round 2: '~' for errors in parts the bar shows, not for routine notes
+        cases = {"store": True, "meters": True, "meters.openai": True, "meters.anthropic.statusline": True,
+                 "incidents": True, "meters.burn": False, "seats": False, "seats.panes": False,
+                 "projects": False, "posture": False}
+        for key, marked in cases.items():
+            snap = copy.deepcopy(self.a)
+            snap["errors"] = {key: "failed"}
+            text = seg(view([contract.validate_snapshot(snap)], self.now), self.now)
+            with self.subTest(key=key):
+                self.assertEqual(text.endswith("!2 ~ Sat 08:00"), marked, text)
+                self.assertEqual(text.endswith("!2 Sat 08:00"), not marked, text)
+
+    def test_detail_key_counts_as_provider_trouble(self):
         snap = copy.deepcopy(self.a)
-        snap["errors"] = {"seats.panes": "pane lookup failed"}
+        snap["meters"] = [m for m in snap["meters"] if m["provider"] != "anthropic"]
+        snap["errors"] = {"meters.anthropic.statusline": "reader failed"}
         text = seg(view([contract.validate_snapshot(snap)], self.now), self.now)
-        self.assertEqual(text, "C 5h 91% 2h00m · X wk 15% 5d18h · G 3p 100% 3d13h !2 ~ 08:00")
+        self.assertEqual(text, "C ? · X wk 15% 5d18h · G 3p 100% 3d13h !2 ~ Sat 08:00")
+        snap["errors"] = {"meters.anthropicx": "x"}  # a different provider name is not anthropic
+        self.assertNotIn("C ?", seg(view([snap], self.now), self.now))
+
+    def test_weekday_is_fixed_english(self):
+        days = [bar.clock_text(at(f"2026-11-{d:02d}T12:00:00Z"), UTC) for d in range(23, 30)]
+        self.assertEqual(days, ["Mon 12:00", "Tue 12:00", "Wed 12:00", "Thu 12:00",
+                                "Fri 12:00", "Sat 12:00", "Sun 12:00"])
+        import locale
+        with mock.patch.object(locale, "nl_langinfo", side_effect=AssertionError("locale read")):
+            self.assertEqual(bar.clock_text(NOW, UTC), "Sat 08:00")
+        # a writer dead for a day no longer shows a plausible marker
+        self.assertNotEqual(bar.clock_text(NOW, UTC), bar.clock_text(NOW + timedelta(days=1), UTC))
 
 
 class TestFitting(unittest.TestCase):
@@ -174,7 +201,7 @@ class TestFitting(unittest.TestCase):
     def test_lowest_priority_group_goes_whole(self):
         v = self.long_view([("ssh:b", "x")])
         text = seg(v, NOW)
-        self.assertEqual(text, "C abcdefgh 95% · X abcdefghi 15% · … !2 ~ 08:00")
+        self.assertEqual(text, "C abcdefgh 95% · X abcdefghi 15% · … !2 ~ Sat 08:00")
         self.assertLessEqual(len(text), bar.MAX_LEN)
         self.assertEqual(seg(v, NOW, clock=False), "C abcdefgh 95% · X abcdefghi 15% · G abcdefghijk 45% !2 ~")
         b = block(v, NOW)
@@ -182,12 +209,12 @@ class TestFitting(unittest.TestCase):
 
     def test_order_groups_then_incidents_never_stale_or_clock(self):
         parts = [("C " + "a" * 23, None, 1), ("X " + "b" * 23, None, 1), ("G " + "c" * 23, None, 1)]
-        self.assertEqual(bar._fit(parts, "!999", "~", "08:00"), "C " + "a" * 23 + " · … !999 ~ 08:00")
+        self.assertEqual(bar._fit(parts, "!999", "~", "Sat 08:00"), "C " + "a" * 23 + " · … !999 ~ Sat 08:00")
         wide = [("C " + "a" * 50, None, 1)]
-        self.assertEqual(bar._fit(wide, "!999", "~", "08:00"), "… !999 ~ 08:00")
+        self.assertEqual(bar._fit(wide, "!999", "~", "Sat 08:00"), "… !999 ~ Sat 08:00")
         huge = [("C " + "a" * 50, None, 1)]
-        self.assertEqual(bar._fit(huge, "!" + "9" * 60, "~", "08:00"), "… ~ 08:00")
-        for text in (bar._fit(parts, "!999", "~", "08:00"), bar._fit(wide, "!999", "~", "08:00")):
+        self.assertEqual(bar._fit(huge, "!" + "9" * 60, "~", "Sat 08:00"), "… ~ Sat 08:00")
+        for text in (bar._fit(parts, "!999", "~", "Sat 08:00"), bar._fit(wide, "!999", "~", "Sat 08:00")):
             self.assertLessEqual(len(text), bar.MAX_LEN)
 
 
@@ -197,11 +224,11 @@ class TestClock(unittest.TestCase):
 
     def test_clock_is_local_wall_time_in_the_given_zone(self):
         east = timezone(timedelta(hours=5, minutes=30))
-        self.assertTrue(seg(self.v, NOW, tz=east).endswith("!2 13:30"))
-        self.assertTrue(seg(self.v, NOW).endswith("!2 08:00"))
+        self.assertTrue(seg(self.v, NOW, tz=east).endswith("!2 Sat 13:30"))
+        self.assertTrue(seg(self.v, NOW).endswith("!2 Sat 08:00"))
         self.assertTrue(seg(self.v, NOW, clock=False).endswith("3d13h !2"))
         self.assertEqual(block(self.v, NOW, tz=east)["full_text"], seg(self.v, NOW, tz=east))
-        self.assertEqual(bar.fallback(NOW, tz=east), "quota ? ~ 13:30")
+        self.assertEqual(bar.fallback(NOW, tz=east), "quota ? ~ Sat 13:30")
         self.assertEqual(bar.fallback(NOW, clock=False), "quota ? ~")
 
     def test_default_zone_is_the_local_one(self):
@@ -223,8 +250,8 @@ class TestBlock(unittest.TestCase):
 
     def test_fields(self):
         b = self.colour_at(42)
-        self.assertEqual(b["full_text"], "C 5h 42% 2h00m !2 08:00")
-        self.assertEqual(b["short_text"], "C 5h 42% !2 08:00")
+        self.assertEqual(b["full_text"], "C 5h 42% 2h00m !2 Sat 08:00")
+        self.assertEqual(b["short_text"], "C 5h 42% !2 Sat 08:00")
 
 
 class TestRounding(unittest.TestCase):

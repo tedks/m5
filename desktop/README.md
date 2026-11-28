@@ -185,10 +185,10 @@ while :; do ~/.bin/quotawatch bar --write; sleep 60; done
 
 `bar --write` replaces the file atomically (mode 0600; a missing
 `quotawatch/` directory is created mode 0700) and always leaves a line, even
-when every source fails (`quota ? ~ 14:05`), exiting 0 so a timer does not
+when every source fails (`quota ? ~ Sat 14:05`), exiting 0 so a timer does not
 flap.
 
-Reading the segment, e.g. `C 5h 91% 2h00m · X wk 15% 5d18h · G 3p 100% 3d13h !2 ~ 14:05`:
+Reading the segment, e.g. `C 5h 91% 2h00m · X wk 15% 5d18h · G 3p 100% 3d13h !2 ~ Sat 14:05`:
 
 - one entry per provider: C Anthropic, X OpenAI, G Google (GitHub is not
   shown); the tightest window that is neither expired nor older than 6 hours,
@@ -205,15 +205,21 @@ Reading the segment, e.g. `C 5h 91% 2h00m · X wk 15% 5d18h · G 3p 100% 3d13h !
 - `!N`: N open tripwire incidents.
 - `~`: a host's last completed scan (`store.age_seconds`) is more than 20
   minutes old or it has never been scanned, a source failed, or a host
-  reported any error. An idle host whose scan timer runs reads as fresh.
-- `14:05`, always last: the local time the line was written. The file is
-  rewritten every minute by the timer, so a time that is not the current
-  minute (give or take one) means the writer has stopped: the timer was
-  stopped or removed, the user manager is gone, or every run is being killed
-  before it writes. Nothing else about the line can be trusted then.
-  `bar --no-clock` leaves it out (then nothing shows a stopped writer).
+  reported an error in a part the bar shows (`store`, `meters` or
+  `meters.<provider>`, `incidents`). Routine notes do not set it: no
+  calibration history yet (`meters.burn`), pane lookup (`seats.panes`),
+  seats, projects or the posture; the board lists those. An idle host whose
+  scan timer runs reads as fresh.
+- `Sat 14:05`, always last: the local weekday and time the line was
+  written (English weekday names, whatever the locale). The file is
+  rewritten every minute by the timer, so a marker that is not now (give or
+  take a minute) means the writer has stopped: the timer was stopped or
+  removed, the user manager is gone, or every run is being killed before it
+  writes. Nothing else about the line can be trusted then. The one blind
+  spot is a writer dead for exactly a whole week. `bar --no-clock` leaves
+  the marker out (then nothing shows a stopped writer).
 
-At most 60 characters. To fit, durations go first, then whole providers
+At most 64 characters. To fit, durations go first, then whole providers
 from the right (Google, then OpenAI, then Anthropic, shown as one `…`), then
 the incident count; the `~` and the time are never dropped and no entry is
 cut in the middle. People who wrap i3status's output can use

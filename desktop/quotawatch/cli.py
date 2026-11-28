@@ -67,7 +67,7 @@ def build_parser():
     p.add_argument("--write", nargs="?", const="", metavar="PATH",
                    help="write it atomically (default $XDG_RUNTIME_DIR/quotawatch/i3status)")
     p.add_argument("--no-clock", action="store_true",
-                   help="omit the trailing HH:MM (local time the line was written)")
+                   help="omit the trailing weekday and HH:MM (local time the line was written)")
     p.set_defaults(func=cmd_bar)
     p = sub.add_parser("board", parents=[common], help="the terminal budget view")
     p.add_argument("--watch", type=_positive, metavar="SECONDS", help="redraw every SECONDS")
