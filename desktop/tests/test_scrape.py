@@ -87,14 +87,45 @@ class ClaudeRecordedBody(unittest.TestCase):
 
 
 class ClaudeMapping(unittest.TestCase):
-    def test_seven_day_field_is_preferred_over_weekly_all(self):
+    def test_limits_win_over_the_legacy_objects(self):
+        # ClaudeParseUsageTest: "claude json limits list wins over the legacy seven_day field".
         body = copy.deepcopy(CLAUDE)
-        body["seven_day"]["utilization"] = 10.0
-        # Deliberate divergence from the Android parser (which prefers limits[]): the brief
-        # names seven_day as the source and weekly_all as the fallback.
-        self.assertEqual(by_id(claude(body))["anthropic.seven_day"]["used_percent"], 10.0)
+        body["seven_day"] = {"utilization": 10.0, "resets_at": "2026-11-20T00:00:00+00:00"}
+        body["five_hour"] = {"utilization": 90.0, "resets_at": "2026-11-12T18:00:00+00:00"}
+        body["limits"].append(limit("session", 38, resets="2026-11-12T17:00:00+00:00"))
+        m = by_id(valid(claude(body)))
+        # Percent and reset both from the limits entry, never one from each.
+        self.assertEqual((m["anthropic.seven_day"]["used_percent"], m["anthropic.seven_day"]["resets_at"]),
+                         (62, "2026-11-14T16:00:00Z"))
+        self.assertEqual((m["anthropic.five_hour"]["used_percent"], m["anthropic.five_hour"]["resets_at"]),
+                         (38, "2026-11-12T17:00:00Z"))
 
-    def test_weekly_all_is_used_when_seven_day_is_absent_or_unreadable(self):
+    def test_legacy_fills_in_what_limits_lacks(self):
+        # No weekly_all and no session entry: both come from the legacy objects.
+        body = {"limits": [limit("weekly_scoped", 66, name="Fable")],
+                "five_hour": {"utilization": 22.0, "resets_at": "2026-11-12T17:00:00+00:00"},
+                "seven_day": {"utilization": 41.0, "resets_at": "2026-11-14T16:00:00+00:00"}}
+        m = by_id(valid(claude(body)))
+        self.assertEqual(m["anthropic.five_hour"]["used_percent"], 22.0)
+        self.assertEqual(m["anthropic.seven_day"]["used_percent"], 41.0)
+        self.assertEqual(m["anthropic.seven_day.model.fable"]["used_percent"], 66)
+
+    def test_legacy_fills_in_when_the_limits_percent_is_unreadable(self):
+        for bad in (150, -1, None, "62", True, float("nan")):
+            body = copy.deepcopy(CLAUDE)
+            body["limits"][0]["percent"] = bad
+            body["seven_day"]["utilization"] = 41.0
+            m = by_id(valid(claude(body)))
+            self.assertEqual(m["anthropic.seven_day"]["used_percent"], 41.0, bad)
+        body = copy.deepcopy(CLAUDE)
+        del body["limits"][0]["percent"]
+        body["seven_day"]["utilization"] = 41.0
+        self.assertEqual(by_id(claude(body))["anthropic.seven_day"]["used_percent"], 41.0)
+        # A later readable entry of the same kind is used before the legacy object.
+        body["limits"].append(limit("weekly_all", 55))
+        self.assertEqual(by_id(claude(body))["anthropic.seven_day"]["used_percent"], 55)
+
+    def test_weekly_all_alone_when_seven_day_is_absent_or_unreadable(self):
         for sd in (None, {"utilization": None}, {"utilization": 150}, "junk"):
             body = copy.deepcopy(CLAUDE)
             body["seven_day"] = sd
@@ -104,6 +135,13 @@ class ClaudeMapping(unittest.TestCase):
         body = copy.deepcopy(CLAUDE)
         del body["seven_day"]
         self.assertEqual(by_id(claude(body))["anthropic.seven_day"]["used_percent"], 62)
+
+    def test_every_observation_names_its_scraper(self):
+        self.assertEqual(claude(CLAUDE)["source"], "linux-scrape.claude")
+        self.assertEqual(codex(CODEX)["source"], "linux-scrape.codex")
+        for bad in ("", "Bad Source", "x" * 65):
+            with self.assertRaises(ValueError):
+                scrape.claude_observation(CLAUDE, NOW, source=bad)
 
     def test_legacy_five_hour_and_seven_day_when_limits_absent(self):
         # ClaudeParseUsageTest: legacy fields read when limits is absent (22 / 41).
@@ -863,6 +901,17 @@ class CommandLine(unittest.TestCase):
             with self.assertRaises(SystemExit), mock.patch("sys.stderr", io.StringIO()):
                 scrape.main(argv)
         self.assertEqual(self.run_main([])[0], 2)
+
+    def test_cli_py_streams_are_honoured(self):
+        # cli.py sets args.stdin (binary), args.out (text) and args.runner before dispatch.
+        parser = argparse.ArgumentParser(prog="quotawatch")
+        scrape.register(parser.add_subparsers(dest="command"))
+        args = parser.parse_args(["scrape", "parse", "codex", "--observed-at", NOW_S])
+        out = io.StringIO()
+        args.stdin, args.out, args.runner = io.BytesIO(json.dumps(CODEX).encode()), out, None
+        with mock.patch("sys.stdin", io.StringIO("not this")), mock.patch("sys.stdout", io.StringIO()) as so:
+            self.assertEqual(args.func(args), 0)
+        self.assertEqual((json.loads(out.getvalue()), so.getvalue()), (codex(CODEX), ""))
 
     def test_register_on_a_bare_parser(self):
         parser = argparse.ArgumentParser(prog="quotawatch")

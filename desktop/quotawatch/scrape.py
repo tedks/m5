@@ -16,10 +16,14 @@ Standard library only at import time. The pieces, in the order data flows:
 The scraper holds no numbers of its own: it never stores a reading.
 
 Mapping, Claude (GET claude.ai/api/organizations/<org>/usage):
-  five_hour.utilization/resets_at        -> anthropic.five_hour (300 min);
-                                            else a limits[] entry of kind "session"
-  seven_day.utilization/resets_at        -> anthropic.seven_day (10080 min);
-                                            else a limits[] entry of kind "weekly_all"
+  limits[] kind "session" percent/resets_at    -> anthropic.five_hour (300 min);
+                                                  else five_hour.utilization/resets_at
+  limits[] kind "weekly_all" percent/resets_at -> anthropic.seven_day (10080 min);
+                                                  else seven_day.utilization/resets_at
+  (limits[] first, as ClaudeScraper.kt apiValues does: two parsers of one page
+  must not disagree. The legacy object fills in only when no limits[] entry of
+  that kind has a readable percent. Percent and reset always come from the same
+  entry, never one from each.)
   limits[] kind "weekly_scoped", scope.model.display_name set, scope.surface null
                                          -> anthropic.seven_day.model.<slug> (10080 min)
 
@@ -181,7 +185,7 @@ def claude_observation(body, observed_at, source="linux-scrape.claude"):
     meters = []
     for mid, key, kind, minutes in (("anthropic.five_hour", "five_hour", "session", 300),
                                     ("anthropic.seven_day", "seven_day", "weekly_all", 10080)):
-        got = window(key) or first_limit(kind)
+        got = first_limit(kind) or window(key)
         if got:
             meters.append(_meter(mid, got[0], minutes, got[1]))
 
@@ -605,6 +609,12 @@ def _default_fetcher():
     return WebKitFetcher()
 
 
+def _out(args):
+    # cli.py sets args.out (a text stream). Its args.runner is (argv, timeout) and
+    # cannot carry the document on stdin, so `cmd` delivery keeps its own runner.
+    return getattr(args, "out", None) or sys.stdout
+
+
 def _fail(e):
     print(f"quotawatch scrape: {e.reason}: {e.message}", file=sys.stderr)
     return 3 if e.reason == LOGGED_OUT else 1
@@ -613,13 +623,14 @@ def _fail(e):
 def _cmd_parse(args):
     try:
         if args.file in (None, "-"):
-            raw = sys.stdin.read()
+            stdin = getattr(args, "stdin", None)  # cli.py: a binary stream, or None
+            raw = stdin.read().decode("utf-8") if stdin is not None else sys.stdin.read()
         else:
             with open(args.file, encoding="utf-8") as f:
                 raw = f.read()
         observed = args.observed_at or datetime.now(timezone.utc)
         obs = PARSERS[args.service](decode_body(raw), observed)
-        deliver(obs, "stdout")
+        deliver(obs, "stdout", out=_out(args))
     except ScrapeError as e:
         return _fail(e)
     except (OSError, ValueError) as e:
@@ -639,7 +650,7 @@ def _cmd_login(args):
 def _cmd_run(args):
     try:
         body, observed = _default_fetcher().fetch(args.service)
-        deliver(PARSERS[args.service](body, observed), args.deliver)
+        deliver(PARSERS[args.service](body, observed), args.deliver, out=_out(args))
     except ScrapeError as e:
         return _fail(e)
     return 0
