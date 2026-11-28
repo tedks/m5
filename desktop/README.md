@@ -56,7 +56,10 @@ when that is set, and reads the same `QUOTAWATCH_SOURCES` as the bar (Home
 Manager: `sources`), so it can send another host's meters, or several hosts
 merged (per meter the newest reading). A failing source is logged and the
 lines come from the rest; if every source fails nothing is sent and the run
-fails.
+fails. Of `--timeout` (at least 6.6 s), 5 s are kept for the scan, connect
+and write and 0.6 s for the loader's grace, and the sources load in the
+rest: with the unit's 20 s, a source slower than 14.4 s is dropped and the
+others are still sent.
 
 **2. Nix**, without installing anything:
 

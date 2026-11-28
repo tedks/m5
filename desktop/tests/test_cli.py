@@ -172,25 +172,62 @@ class TestBleSendDeadline(unittest.TestCase):
             code = cli.main(argv, runner=runner, out=io.StringIO())
         return code, written, timeouts, err.getvalue()
 
-    def test_write_gets_what_loading_left(self):
-        code, written, timeouts, _ = self.run_send(0.3, 6)
-        self.assertEqual((code, len(written)), (0, 1))
-        self.assertTrue(5.4 < timeouts[0] < 5.75, timeouts)
+    def fake_clock_send(self, timeout, overrun=0.0):
+        """ble send under a fake monotonic clock; loading takes its whole share plus
+        load_all's grace (the worst it may do), plus `overrun` beyond that."""
+        from quotawatch import ble, source
+        clock, loads, written, timeouts = [1000.0], [], [], []
+
+        def load_view(args, timeout):
+            loads.append(timeout)
+            clock[0] += timeout + source.GRACE_SECONDS + overrun
+            return merge_view(at("2026-11-28T08:00:00Z"))
+
+        err = io.StringIO()
+        with mock.patch.object(ble, "_monotonic", lambda: clock[0]), \
+                mock.patch.object(ble, "_load_view", load_view), \
+                mock.patch.object(ble, "_bleak_connect", fake_connect(written, timeouts)), \
+                contextlib.redirect_stderr(err):
+            code = cli.main(["ble", "send", "--timeout", str(timeout)] + NOW, out=io.StringIO())
+        return code, loads, written, timeouts, err.getvalue()
+
+    def test_write_gets_at_least_the_reserve(self):
+        # council round 4: even when loading uses its share and all of load_all's grace
+        from quotawatch import ble
+        for timeout in (ble._min_timeout(), 6.6, 7, 20):
+            code, loads, written, timeouts, err = self.fake_clock_send(timeout)
+            with self.subTest(timeout=timeout):
+                self.assertEqual((code, len(written)), (0, 1), err)
+                self.assertGreaterEqual(timeouts[0], ble.MIN_WRITE_SECONDS)
+        _, loads, _, timeouts, _ = self.fake_clock_send(20)
+        self.assertAlmostEqual(loads[0], 20 - 5 - 0.5 - 0.1)
+        self.assertAlmostEqual(timeouts[0], 5.1)
+
+    def test_loading_that_overruns_its_share_starts_no_scan(self):
+        code, _, written, timeouts, err = self.fake_clock_send(20, overrun=0.2)
+        self.assertEqual((code, written, timeouts), (1, [], []))
+        self.assertIn("4.9s left, the write needs 5s; nothing sent", err)
 
     def test_timeout_too_small_for_the_reserve_is_a_usage_error(self):
-        code, written, _, err = self.run_send(0, 5.5)
+        code, _, written, _, err = self.fake_clock_send(6.5)
         self.assertEqual((code, written), (2, []))
-        self.assertIn("--timeout must be at least 6s (5s are reserved for the write)", err)
+        self.assertIn("--timeout must be at least 6.6s (5s are reserved for the write)", err)
 
     def test_slow_source_is_dropped_and_the_rest_is_sent(self):
-        # council round 3: [fixture file, slow source]; the slow one must not stop the write
+        # council round 3, with real time: [fixture file, slow source]
         start = time.monotonic()
-        code, written, timeouts, err = self.run_send(3, 6.5, sources=(B, "ssh:slow"))
+        code, written, timeouts, err = self.run_send(4, 7.5, sources=(B, "ssh:slow"))
         self.assertEqual(code, 0, err)
         self.assertEqual(written[0].decode(), "Claude wk:63:100:%\nCodex wk:14:100:%")
-        self.assertIn("ssh:slow: timed out after 1.5s", err)
-        self.assertGreaterEqual(timeouts[0], 4.4)  # the reserve, less the 0.5 s grace at most
-        self.assertLess(time.monotonic() - start, 3)
+        self.assertIn("ssh:slow: timed out after 1.9s", err)
+        self.assertGreaterEqual(timeouts[0], 5)
+        self.assertLess(time.monotonic() - start, 3.5)
+
+
+def merge_view(now):
+    from quotawatch.merge import merge
+    from helpers import fixture
+    return merge([fixture(A)], [], now)
 
 
 class TestClockAfterLoading(unittest.TestCase):

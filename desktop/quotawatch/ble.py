@@ -300,22 +300,32 @@ def _cmd_lines(args):
 
 MIN_WRITE_SECONDS = 5  # of --timeout, reserved for the scan, connect and write
 MIN_LOAD_SECONDS = 1   # of --timeout, the least left for loading the sources
+WAKE_SLACK_SECONDS = 0.1  # load_all's wait wakes a few ms after deadline + grace
+_monotonic = time.monotonic  # tests replace it with a fake clock
+
+
+def _min_timeout():
+    from .source import GRACE_SECONDS  # load_all may wait this long past its deadline
+    return MIN_WRITE_SECONDS + MIN_LOAD_SECONDS + GRACE_SECONDS + WAKE_SLACK_SECONDS
 
 
 @_reporting
 def _cmd_send(args):
-    # --timeout bounds the whole command. The write's reserve is set aside first
-    # and the sources load in what remains, so one slow source is dropped
-    # (and reported) rather than leaving nothing for the write.
-    if args.timeout < MIN_WRITE_SECONDS + MIN_LOAD_SECONDS:
-        print(f"quotawatch ble: --timeout must be at least {MIN_WRITE_SECONDS + MIN_LOAD_SECONDS}s "
+    # --timeout bounds the whole command. The write's reserve, and the grace
+    # load_all may take past its own deadline, are set aside first; the sources
+    # load in what remains, so a slow source is dropped (and reported) and the
+    # write still gets at least MIN_WRITE_SECONDS, or nothing is started.
+    from .source import GRACE_SECONDS
+    if args.timeout < _min_timeout():
+        print(f"quotawatch ble: --timeout must be at least {_min_timeout():g}s "
               f"({MIN_WRITE_SECONDS}s are reserved for the write)", file=sys.stderr)
         return 2
-    deadline = time.monotonic() + args.timeout
-    view = _load_view(args, timeout=args.timeout - MIN_WRITE_SECONDS)
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise BleError(f"timed out after {args.timeout:g}s before sending")
+    deadline = _monotonic() + args.timeout
+    view = _load_view(args, timeout=args.timeout - MIN_WRITE_SECONDS - GRACE_SECONDS - WAKE_SLACK_SECONDS)
+    remaining = deadline - _monotonic()
+    if remaining < MIN_WRITE_SECONDS:  # loading overran its share: do not start a scan
+        raise BleError(f"loading the sources overran its share of --timeout {args.timeout:g}s: "
+                       f"{max(0, remaining):.1f}s left, the write needs {MIN_WRITE_SECONDS}s; nothing sent")
     sent = []
 
     def build():  # called by send() with the connection up, just before the write

@@ -14,9 +14,9 @@
 # QUOTAWATCH_BLE_ADDRESS=AA:BB:CC:DD:EE:FF skips the scan for the service UUID.
 #
 # Failure handling: --timeout 20 bounds the whole command (5 s are reserved
-# for the scan, connect and write; the sources load concurrently in the other
-# 15 s, and one that is slower is dropped and logged), so a run takes at most
-# about 20 s;
+# for the scan, connect and write and 0.6 s for the loader's grace; the
+# sources load concurrently in the other 14.4 s, and one that is slower is
+# dropped and logged), so a run takes at most about 20 s;
 # TimeoutStartSec=60 kills anything quotawatch cannot bound itself (the whole
 # control group, ssh children included). Nothing needs cleaning up afterwards: the M5
 # keeps showing what it last received. A timer tick during a run joins it
