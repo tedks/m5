@@ -6,7 +6,8 @@ spec syntax). `--now TIME` (hidden) fixes the clock for tests.
 
 Exit codes: snapshot and board exit 1 when every source failed (after
 printing what they have); bar exits 0 then too, so a timer that runs it does
-not flap, and `bar --write` always leaves a line in the file.
+not flap, and `bar --write` always leaves a line in the file, ending in the
+local time it was written.
 
 Optional sibling modules (quotawatch.scrape, quotawatch.ble) add subcommands
 through `register(subparsers)`. A registered subparser must
@@ -26,9 +27,6 @@ from . import bar, board, merge, source
 from .contract import parse_time
 
 OPTIONAL = ("scrape", "ble")
-FALLBACK_LINE = "quota ? ~"
-
-
 def _time(value):
     t = parse_time(value)
     if t is None:
@@ -68,6 +66,8 @@ def build_parser():
     p = sub.add_parser("bar", parents=[common], help="the i3status segment")
     p.add_argument("--write", nargs="?", const="", metavar="PATH",
                    help="write it atomically (default $XDG_RUNTIME_DIR/quotawatch/i3status)")
+    p.add_argument("--no-clock", action="store_true",
+                   help="omit the trailing HH:MM (local time the line was written)")
     p.set_defaults(func=cmd_bar)
     p = sub.add_parser("board", parents=[common], help="the terminal budget view")
     p.add_argument("--watch", type=_positive, metavar="SECONDS", help="redraw every SECONDS")
@@ -116,12 +116,13 @@ def cmd_bar(args):
             print("quotawatch: XDG_RUNTIME_DIR is not set; pass --write PATH", file=sys.stderr)
             return 2
         path = os.path.join(runtime, "quotawatch", "i3status")
+    clock = not args.no_clock
     try:
         view, now, _ = gather(args)
-        line = bar.segment(view, now)
+        line = bar.segment(view, now, clock=clock, tz=args.tz)
     except BaseException:
         if path is not None:  # a bug must not leave an old, confident line behind
-            bar.write_segment(path, FALLBACK_LINE)
+            bar.write_segment(path, bar.fallback(args.now or merge.utcnow(), clock, args.tz))
         raise
     if path is None:
         args.out.write(line + "\n")
@@ -146,9 +147,10 @@ def cmd_board(args):
         time.sleep(args.watch)  # Ctrl-C ends the watch: main() returns 130
 
 
-def main(argv=None, *, runner=None, stdin=None, out=None):
+def main(argv=None, *, runner=None, stdin=None, out=None, tz=None):
+    """tz: the zone of the bar's clock (tests); None is the local zone."""
     args = build_parser().parse_args(argv)
-    args.runner, args.stdin, args.out = runner, stdin, out or sys.stdout
+    args.runner, args.stdin, args.out, args.tz = runner, stdin, out or sys.stdout, tz
     try:
         code = args.func(args)
     except KeyboardInterrupt:

@@ -16,9 +16,12 @@
 # - A run that is killed (that timeout, or any signal) never reaches
 #   quotawatch's own fallback, so the old line would stay in the file looking
 #   current. ExecStopPost= therefore rewrites the file with the fallback line
-#   ("quota ? ~", produced by quotawatch from an empty stdin source) whenever
+#   ("quota ? ~ HH:MM", produced by quotawatch from an empty stdin source) whenever
 #   the run did not end in success. A run that merely had failing sources
 #   exits 0 after writing a line marked "~", so this does not fire for it.
+# - The writer stopping altogether (timer stopped or removed, user manager
+#   gone): nothing runs to rewrite the line, but every line ends with the
+#   local time it was written (HH:MM), so the bar shows an old time.
 # - The timer firing while a run is still going: starting a oneshot unit that
 #   is already activating does not start a second copy; the start request
 #   joins the running one. Runs cannot pile up.

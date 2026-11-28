@@ -45,7 +45,7 @@ the Nix profiles and the usual system directories, because the user
 manager's default PATH has none of the first ones and `local` needs
 `token-usage`). The unit files' comments explain the timeouts: a hung
 source cannot leave a stale line (a killed run rewrites the file as
-`quota ? ~`), a tick during a run joins it instead of starting another,
+`quota ? ~` and the time), a tick during a run joins it instead of starting another,
 and there is no wait for the network at login (unreachable hosts show as
 `~` until the next tick). The units assume `$HOME` has no spaces.
 
@@ -179,27 +179,39 @@ while :; do ~/.bin/quotawatch bar --write; sleep 60; done
 
 `bar --write` replaces the file atomically (mode 0600; a missing
 `quotawatch/` directory is created mode 0700) and always leaves a line, even
-when every source fails (`quota ? ~`), exiting 0 so a timer does not flap. The
-`~` marker is computed when the line is written, so a writer that stops
-running leaves its last line in place unmarked: watch the timer itself.
+when every source fails (`quota ? ~ 14:05`), exiting 0 so a timer does not
+flap.
 
-Reading the segment, e.g. `C 5h 91% 2h00m · X wk 15% 5d18h · G 3p 100% 3d13h !2 ~`:
+Reading the segment, e.g. `C 5h 91% 2h00m · X wk 15% 5d18h · G 3p 100% 3d13h !2 ~ 14:05`:
 
 - one entry per provider: C Anthropic, X OpenAI, G Google (GitHub is not
   shown); the tightest window that is neither expired nor older than 6 hours,
   its used percent (rounded half up, like the M5's BLE lines) and the time
-  to its reset. A per-model limit appears only
-  when it is tighter than the account-wide ones.
-- `?` instead of a reading: every meter of that provider is expired or stale.
+  to its reset. A per-model limit appears only when it is tighter than the
+  account-wide ones.
+- `?` instead of a reading: every meter of that provider is expired or
+  stale, a host reports that provider's reader failed (`meters.anthropic` in
+  its errors), or a reading was dropped as too far ahead of this machine's
+  clock and no other host has that meter. A per-model limit never stands in
+  for a dropped account-wide one.
 - `!N`: N open tripwire incidents.
 - `~`: a host's last completed scan (`store.age_seconds`) is more than 20
-  minutes old or it has never been scanned, or a source failed. An idle host
-  whose scan timer runs reads as fresh.
+  minutes old or it has never been scanned, a source failed, or a host
+  reported any error. An idle host whose scan timer runs reads as fresh.
+- `14:05`, always last: the local time the line was written. The file is
+  rewritten every minute by the timer, so a time that is not the current
+  minute (give or take one) means the writer has stopped: the timer was
+  stopped or removed, the user manager is gone, or every run is being killed
+  before it writes. Nothing else about the line can be trusted then.
+  `bar --no-clock` leaves it out (then nothing shows a stopped writer).
 
-At most 60 characters (durations are dropped first). People who wrap
-i3status's output can use `quotawatch.bar.i3bar_block`, which adds
-`short_text` and a colour (yellow from 75%, red from 90% of the tightest
-shown meter).
+At most 60 characters. To fit, durations go first, then whole providers
+from the right (Google, then OpenAI, then Anthropic, shown as one `…`), then
+the incident count; the `~` and the time are never dropped and no entry is
+cut in the middle. People who wrap i3status's output can use
+`quotawatch.bar.i3bar_block`, which adds `short_text` (no durations, the
+same rule) and a colour (yellow from 75%, red from 90% of the tightest shown
+meter).
 
 ## The board
 

@@ -1,23 +1,33 @@
 """The i3status segment: one short line of plain text.
 
-  C 5h 91% 2h00m · X wk 15% 5d18h · G 3p 100% 3d13h !2 ~
+  C 5h 91% 2h00m · X wk 15% 5d18h · G 3p 100% 3d13h !2 ~ 08:00
 
 Per provider (C anthropic, X openai, G google; github meters are not shown)
 the tightest fresh meter: the highest used_percent among meters that are not
 expired and not stale (contract.is_stale: older than 6 hours). Scoped meters
-(contract.is_scoped: more than two id components) take part only by being strictly tighter; on a tie the
-account-wide window is shown. The window name is the meter label minus its
-first word ("Claude 5h" -> "5h"), else derived from window_minutes.
-Percents round half up (90.5 -> 91), like the BLE lines.
+(contract.is_scoped: more than two id components) take part only by being
+strictly tighter; on a tie the account-wide window is shown. The window name
+is the meter label minus its first word ("Claude 5h" -> "5h"), else derived
+from window_minutes. Percents round half up (90.5 -> 91), like the BLE lines.
 
-`?` replaces the reading when every meter of a provider is expired or stale.
-`!N` counts open (phase breach) incidents. `~` means some host's store is
-older than 20 minutes (or of unknown age) or some source failed. With nothing
-to show at all the line is `quota ?` plus those markers.
+`<letter> ?` replaces the reading when every meter of a provider is expired
+or stale, when a host names `meters.<provider>` in its errors (the reader
+failed), or when a reading of that provider was dropped as too far ahead of
+the clock and no other host supplied that meter (so a scoped meter never
+stands in for a dropped account-wide one). `!N` counts open (phase breach)
+incidents. `~` means a source failed, a host's store is older than 20
+minutes (or of unknown age), or a host reported any error. With nothing to
+show at all the line is `quota ?` plus those markers.
 
-The text is ASCII apart from the middle dot, has no quotes or backslashes,
-and is at most MAX_LEN characters: durations are dropped first, then the
-providers are cut.
+The line ends with the local wall-clock time it was rendered, ` HH:MM`, so a
+writer that stopped leaves a visibly old time behind (`clock=False` omits
+it; `tz` fixes the zone, default the local one).
+
+The text is ASCII apart from the middle dot and the ellipsis, has no quotes
+or backslashes, and is at most MAX_LEN characters. To fit, durations go
+first, then whole provider groups from the right (google, then openai, then
+anthropic), replaced by one `…`, then the incident count. The `~` marker and
+the clock are never dropped, and nothing is cut inside a group.
 """
 import math
 import os
@@ -69,11 +79,23 @@ def tightest(meters):
     return max(fresh, key=lambda m: (m["used_percent"], not is_scoped(m["id"])))
 
 
+def _unavailable(view, provider):
+    """A reader failed for `provider` on some host, or one of its readings was
+    dropped as ahead of the clock and no other host supplied that meter."""
+    if any(f"meters.{provider}" in (h.get("errors") or {}) for h in view["hosts"]):
+        return True
+    have = {m.get("id") for m in view["meters"]}
+    return any(d.get("provider") == provider and d.get("id") not in have for d in view.get("dropped", ()))
+
+
 def _parts(view):
-    """[(text, duration or None, used or None)] per provider that has meters."""
+    """[(text, duration or None, used or None)] per provider that has meters or is unavailable."""
     parts = []
     for provider, letter in LETTERS:
         ms = [m for m in view["meters"] if m.get("provider") == provider]
+        if _unavailable(view, provider):
+            parts.append((f"{letter} ?", None, None))
+            continue
         if not ms:
             continue
         t = tightest(ms)
@@ -85,39 +107,61 @@ def _parts(view):
     return parts
 
 
-def _suffix(view):
+def _markers(view):
+    """(incident marker or '', stale marker or '')."""
     open_ = sum(1 for i in view["incidents"] if i.get("phase") == "breach")
-    stale = bool(view["failed"]) or any(h.get("store_stale") for h in view["hosts"])
-    return (f" !{open_}" if open_ else "") + (" ~" if stale else "")
+    stale = (bool(view["failed"]) or any(h.get("store_stale") for h in view["hosts"])
+             or any(h.get("errors") for h in view["hosts"]))
+    return (f"!{open_}" if open_ else ""), ("~" if stale else "")
 
 
-def _text(parts, suffix, with_durations):
-    if not parts:
-        return "quota ?" + suffix
-    return SEP.join(f"{h} {d}" if d and with_durations else h for h, d, _ in parts) + suffix
+def clock_text(now, tz=None):
+    return now.astimezone(tz).strftime("%H:%M")
 
 
-def segment(view, now):
+def _line(groups, cut, incidents, stale, tail, with_durations=False):
+    if groups or cut:
+        body = SEP.join([f"{h} {d}" if d and with_durations else h for h, d, _ in groups]
+                        + (["…"] if cut else []))
+    else:
+        body = "quota ?"
+    return " ".join(x for x in (body, incidents, stale, tail) if x)
+
+
+def _fit(parts, incidents, stale, tail):
+    """Without durations: drop whole groups from the right, then the incident count."""
+    for keep in range(len(parts), -1, -1):
+        t = _line(parts[:keep], keep < len(parts), incidents, stale, tail)
+        if len(t) <= MAX_LEN:
+            return t
+    return _line([], bool(parts), "", stale, tail)  # '… ~ HH:MM' always fits
+
+
+def segment(view, now, clock=True, tz=None):
     view = merge.reage(view, now)
-    parts, suffix = _parts(view), _suffix(view)
-    text = _text(parts, suffix, True)
-    if len(text) > MAX_LEN:
-        text = _text(parts, suffix, False)
-    if len(text) > MAX_LEN:
-        text = text[:MAX_LEN - len(suffix)].rstrip(" ·") + suffix
-    return text
+    parts, (incidents, stale) = _parts(view), _markers(view)
+    tail = clock_text(now, tz) if clock else ""
+    full = _line(parts, False, incidents, stale, tail, with_durations=True)
+    return full if len(full) <= MAX_LEN else _fit(parts, incidents, stale, tail)
 
 
-def i3bar_block(view, now):
+def fallback(now, clock=True, tz=None):
+    """The line written when nothing could be rendered."""
+    return "quota ? ~" + (" " + clock_text(now, tz) if clock else "")
+
+
+def i3bar_block(view, now, clock=True, tz=None):
     """{full_text, short_text, color}: color None below 75%, yellow from 75%, red from 90%
-    of the tightest shown meter."""
+    of the tightest shown meter. short_text drops durations and then follows the
+    same rule as the segment."""
     view = merge.reage(view, now)
-    parts, suffix = _parts(view), _suffix(view)
+    parts, (incidents, stale) = _parts(view), _markers(view)
     used = [u for _, _, u in parts if u is not None]
     top = max(used) if used else None
     color = None if top is None or top < 75 else (RED if top >= 90 else YELLOW)
-    short = _text(parts, suffix, False)
-    return {"full_text": segment(view, now), "short_text": short[:MAX_LEN], "color": color}
+    tail = clock_text(now, tz) if clock else ""
+    return {"full_text": segment(view, now, clock, tz),
+            "short_text": _fit(parts, incidents, stale, tail), "color": color}
 
 
 def write_segment(path, text):

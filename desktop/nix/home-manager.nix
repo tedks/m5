@@ -47,7 +47,7 @@ let
   # Runs after every bar run. A run that was killed (TimeoutStartSec or a
   # signal) never reached quotawatch's own fallback; replace the old line so
   # it does not keep looking current. Standard input is /dev/null, so the
-  # `-` source fails and quotawatch writes its fallback line "quota ? ~".
+  # `-` source fails and quotawatch writes its fallback line "quota ? ~ HH:MM".
   barStopPost = pkgs.writeShellScript "quotawatch-bar-stop-post" ''
     [ "''${SERVICE_RESULT:-}" = success ] && exit 0
     exec ${exe} bar --write "$1" --source - </dev/null

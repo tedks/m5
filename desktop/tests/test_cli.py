@@ -1,4 +1,5 @@
 import contextlib
+from datetime import timedelta, timezone
 import io
 import json
 import os
@@ -21,12 +22,18 @@ def failing(argv, timeout):
 class TestCli(unittest.TestCase):
     def run_cli(self, argv, **kw):
         out = io.StringIO()
-        code = cli.main(argv + NOW, out=out, **kw)
+        code = cli.main(argv + NOW, out=out, tz=kw.pop("tz", timezone.utc), **kw)
         return code, out.getvalue()
 
     def test_bar_stdout_golden(self):
         code, out = self.run_cli(["bar", "--source", A, "--source", "file:" + B])
-        self.assertEqual((code, out), (0, "C 5h 91% 1h59m · X wk 15% 5d17h · G 3p 100% 3d13h !2 ~\n"))
+        self.assertEqual((code, out), (0, "C 5h 91% 1h59m · X wk 15% 5d17h · G 3p 100% 3d13h !2 ~ 08:00\n"))
+
+    def test_bar_no_clock_and_zone(self):
+        code, out = self.run_cli(["bar", "--no-clock", "--source", A])
+        self.assertEqual(out, "C 5h 91% 1h59m · X wk 15% 5d17h · G 3p 100% 3d13h !2\n")
+        code, out = self.run_cli(["bar", "--source", A], tz=timezone(timedelta(hours=-8)))
+        self.assertTrue(out.endswith("!2 00:00\n"), out)
 
     def test_bar_write_all_failed_still_writes(self):
         with tempfile.TemporaryDirectory() as d:
@@ -35,7 +42,7 @@ class TestCli(unittest.TestCase):
                                      runner=failing)
             self.assertEqual((code, out), (0, ""))
             with open(path) as f:
-                self.assertEqual(f.read(), "quota ? ~")
+                self.assertEqual(f.read(), "quota ? ~ 08:00")
 
     def test_bar_write_default_path(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": d}):
@@ -50,7 +57,7 @@ class TestCli(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     self.run_cli(["bar", "--write", path, "--source", A])
             with open(path) as f:
-                self.assertEqual(f.read(), "quota ? ~")
+                self.assertEqual(f.read(), "quota ? ~ 08:00")
 
     def test_snapshot_and_board_exit_codes(self):
         code, out = self.run_cli(["snapshot", "--source", "ssh:a"], runner=failing)

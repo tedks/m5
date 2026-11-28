@@ -180,7 +180,8 @@ class UnitFilesTest(unittest.TestCase):
                 self.assertFalse(os.path.exists(target), result)
             else:
                 with open(target, encoding="utf-8") as f:
-                    self.assertEqual(f.read(), want, result)
+                    # the fallback line ends with the local time it was written
+                    self.assertRegex(f.read(), r"\A" + re.escape(want) + r" \d\d:\d\d\Z", result)
 
     def test_ble_service(self):
         s = self.check_service("quotawatch-ble.service", 60)
