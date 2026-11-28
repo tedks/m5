@@ -20,6 +20,11 @@ SOURCE = re.compile(r"[a-z0-9._-]{1,64}\Z")
 LABEL = re.compile(r"[\x20-\x7e]{1,15}\Z")
 TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z\Z")
 CONDITIONS = ("turns", "cached", "context", "broad")
+# Meter ids whose window length is part of their meaning. An observation may
+# leave window_minutes null for these (the service stores the defined value)
+# but may not state a different one: consumers key decisions on these windows.
+FIXED_WINDOWS = {"anthropic.five_hour": 300, "anthropic.seven_day": 10080, "openai": 10080}
+SCOPED_PREFIX = "anthropic.seven_day.model."
 MAX_FUTURE_SECONDS = 300
 MAX_AGE_SECONDS = 86400
 
@@ -68,6 +73,18 @@ _share = lambda v: _num(v) and 0 <= v <= 1
 
 def meter_id_ok(value):
     return isinstance(value, str) and bool(METER_ID.match(value)) and value.split(".")[0] in PROVIDERS
+
+
+def fixed_window(meter_id):
+    """The window in minutes that this id defines, or None when the id does not fix one."""
+    if meter_id.startswith(SCOPED_PREFIX):
+        return FIXED_WINDOWS["anthropic.seven_day"]
+    return FIXED_WINDOWS.get(meter_id)
+
+
+def is_scoped(meter_id):
+    """True for a meter narrower than the account-wide window: more than two id components."""
+    return meter_id.count(".") >= 2
 
 
 METER = {
@@ -140,6 +157,9 @@ def validate_snapshot(obj):
             raise ValueError(f"{path}.provider: does not match id {m['id']!r}")
         if m["expired"] and (m["used_percent"] is not None or m["seconds_to_reset"] is not None):
             raise ValueError(f"{path}: an expired meter carries no used_percent or seconds_to_reset")
+    for i, inc in enumerate(obj["incidents"]):
+        if inc["phase"] == "recovered" and inc["recovered"] is None:
+            raise ValueError(f"$.incidents[{i}].recovered: a recovered incident needs its recovery time")
     ids = [m["id"] for m in obj["meters"]]
     if ids != sorted(ids) or len(set(ids)) != len(ids):
         raise ValueError("$.meters: must be sorted by id with no duplicates")
@@ -177,6 +197,9 @@ def validate_observation(obj, now=None):
         if m["id"] in seen:
             raise ValueError(f"{path}.id: duplicate {m['id']!r}")
         seen.add(m["id"])
+        fixed = fixed_window(m["id"])
+        if fixed is not None and m["window_minutes"] not in (None, fixed):
+            raise ValueError(f"{path}.window_minutes: {m['id']} is a {fixed}-minute window")
         if m["resets_at"] is not None and parse_time(m["resets_at"]) <= observed:
             raise ValueError(f"{path}.resets_at: not after observed_at")
     return obj
