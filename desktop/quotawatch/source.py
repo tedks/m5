@@ -29,6 +29,7 @@ import re
 import socket
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 from . import contract
 
@@ -81,6 +82,20 @@ def load(spec, timeout=20, *, runner=None, stdin=None):
         return contract.validate_snapshot(doc)
     except ValueError as e:
         raise SourceError(spec, f"contract violation: {e}") from None
+
+
+def load_all(specs, timeout=20, *, runner=None, stdin=None):
+    """Load specs concurrently: (snapshots, [(spec, reason)]) in spec order.
+    Only SourceError is collected; anything else (a bug) propagates."""
+    with ThreadPoolExecutor(max_workers=max(1, len(specs))) as pool:
+        futures = [pool.submit(load, spec, timeout, runner=runner, stdin=stdin) for spec in specs]
+    snaps, errors = [], []
+    for fut in futures:
+        try:
+            snaps.append(fut.result())
+        except SourceError as e:
+            errors.append((e.spec, e.reason))
+    return snaps, errors
 
 
 def _fetch(spec, timeout, runner, stdin):

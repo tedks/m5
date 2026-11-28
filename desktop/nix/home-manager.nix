@@ -53,12 +53,14 @@ let
     exec ${exe} bar --write "$1" --source - </dev/null
   '';
 
+  # Sources come from QUOTAWATCH_SOURCES in the unit's environment, as for the bar.
   bleSend = pkgs.writeShellScript "quotawatch-ble-send" ''
-    set -o pipefail
-    ${cfg.ble.snapshotCommand} | ${exe} ble send --source - ${
+    exec ${exe} ble send --timeout 20 ${
       lib.optionalString (cfg.ble.address != null) "--address ${lib.escapeShellArg cfg.ble.address}"
     }
   '';
+
+  sourcesEnv = "QUOTAWATCH_SOURCES=${lib.concatStringsSep "," cfg.sources}";
 
   timer = description: unit: startup: interval: accuracy: {
     Unit.Description = description;
@@ -99,7 +101,7 @@ in
         "ssh:tower0?no-scan"
       ];
       description = ''
-        Source specs for the bar service, passed as QUOTAWATCH_SOURCES
+        Source specs for the bar and BLE services, passed as QUOTAWATCH_SOURCES
         (see desktop/README.md "Sources"): `local`, `ssh:HOST[?no-scan]`,
         `unix:PATH`, `file:PATH`. A spec may not contain a comma,
         whitespace, a quote, a backslash or `%`. Does not affect quotawatch
@@ -147,19 +149,6 @@ in
           watch, which costs its battery; quota numbers move slowly.
         '';
       };
-
-      snapshotCommand = mkOption {
-        type = types.str;
-        default = "token-usage snapshot --panes";
-        example = "ssh -o BatchMode=yes -o ConnectTimeout=10 framework0 token-usage snapshot --panes";
-        description = ''
-          Shell command (run by bash) whose standard output is one
-          quota-snapshot/1 document, piped into `quotawatch ble send
-          --source -`. `quotawatch snapshot` is not a valid value: it prints
-          the merged view, which `ble send` rejects. `sources` is not used
-          here.
-        '';
-      };
     };
   };
 
@@ -195,7 +184,7 @@ in
           Type = "oneshot";
           Environment = [
             "PATH=${path}"
-            "QUOTAWATCH_SOURCES=${lib.concatStringsSep "," cfg.sources}"
+            sourcesEnv
           ];
           ExecStart = "${exe} bar --write %t/quotawatch/i3status --timeout 20";
           ExecStopPost = "${barStopPost} %t/quotawatch/i3status";
@@ -217,7 +206,10 @@ in
         };
         Service = {
           Type = "oneshot";
-          Environment = [ "PATH=${path}" ];
+          Environment = [
+            "PATH=${path}"
+            sourcesEnv
+          ];
           ExecStart = "${bleSend}";
           TimeoutStartSec = 60;
           Nice = 10;

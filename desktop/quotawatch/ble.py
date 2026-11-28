@@ -228,14 +228,12 @@ def _snapshot_lines(args):
     if getattr(args, "source_pos", None) is not None:
         specs.insert(0, args.source_pos)
     now = getattr(args, "now", None) or _now()
-    snaps, errors = [], []
-    for spec in specs or source.default_specs():
-        try:
-            snaps.append(source.load(spec, runner=getattr(args, "runner", None),
-                                     stdin=getattr(args, "stdin", None) or sys.stdin))
-        except source.SourceError as e:
-            errors.append((e.spec, e.reason))
-            print(f"quotawatch ble: {e}", file=sys.stderr)
+    # Each source is bounded at source.load's default 20 s and they load
+    # concurrently, so a run is about 20 s of loading plus the send's --timeout.
+    snaps, errors = source.load_all(specs or source.default_specs(), runner=getattr(args, "runner", None),
+                                    stdin=getattr(args, "stdin", None) or sys.stdin)
+    for spec, reason in errors:
+        print(f"quotawatch ble: {spec}: {reason}", file=sys.stderr)
     if not snaps:
         raise ValueError("no source could be read")
     return lines({"meters": merge.merge(snaps, errors, now)["meters"]}, now, limit=args.limit)

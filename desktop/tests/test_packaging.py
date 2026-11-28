@@ -184,12 +184,13 @@ class UnitFilesTest(unittest.TestCase):
 
     def test_ble_service(self):
         s = self.check_service("quotawatch-ble.service", 60)
-        self.assertIn("quotawatch ble send --source -", s["ExecStart"])
-        # `quotawatch snapshot` prints the merged view, which ble send rejects.
-        self.assertNotIn("quotawatch snapshot", s["ExecStart"])
+        self.assertIn("%h/.bin/quotawatch ble send --timeout 20", s["ExecStart"])
+        # Sources come from QUOTAWATCH_SOURCES (environment file), not a pipe.
+        self.assertNotIn("|", s["ExecStart"])
+        self.assertNotIn("--source", s["ExecStart"])
+        self.assertNotIn("token-usage", s["ExecStart"])
         _, every = load_unit("quotawatch-ble.service")
-        self.assertIn('"QUOTAWATCH_BLE_SNAPSHOT_CMD=token-usage snapshot --panes"',
-                      every[("Service", "Environment")])
+        self.assertFalse([v for v in every[("Service", "Environment")] if "SNAPSHOT_CMD" in v])
 
     def test_timers(self):
         for name, period in (("quotawatch-bar.timer", 60), ("quotawatch-ble.timer", 300)):
@@ -250,10 +251,16 @@ class HomeManagerModuleTest(unittest.TestCase):
         self.assertNotRegex(self.text, r"programs\.i3status|i3status\s*=|xdg\.configFile")
 
     def test_documented_options(self):
-        for opt in ("package", "sources", "interval", "address", "snapshotCommand"):
+        for opt in ("package", "sources", "interval", "address"):
             m = re.search(r"\b%s = mkOption \{(.*?)\n\s*\};" % opt, self.text, re.S)
             self.assertIsNotNone(m, opt)
             self.assertIn("description", m.group(1), opt)
+
+    def test_ble_unit_uses_sources(self):
+        self.assertNotIn("snapshotCommand", self.text)
+        self.assertNotIn("token-usage snapshot", self.text)
+        self.assertIn("exec ${exe} ble send --timeout 20", self.text)
+        self.assertEqual(self.text.count("sourcesEnv\n"), 2)  # bar and ble services
 
     def test_package_defaults(self):
         with open(os.path.join(DESKTOP, "nix", "package.nix"), encoding="utf-8") as f:

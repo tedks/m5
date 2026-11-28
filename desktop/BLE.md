@@ -18,6 +18,9 @@ cd desktop
 python3 -m quotawatch.ble lines tests/fixtures/snapshot-host-a.json
 token-usage snapshot | python3 -m quotawatch.ble lines -
 ssh agenthost token-usage snapshot | python3 -m quotawatch.ble lines --source -
+# or any quotawatch source spec, repeatable and merged (default:
+# $QUOTAWATCH_SOURCES, else local); see README.md "Sources"
+python3 -m quotawatch ble lines --source ssh:agenthost --source ssh:otherhost
 
 # write them to the watch (needs bleak; see below)
 token-usage snapshot | python3 -m quotawatch.ble send -

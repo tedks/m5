@@ -21,7 +21,6 @@ import os
 import shutil
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
 
 from . import bar, board, merge, source
 from .contract import parse_time
@@ -82,16 +81,7 @@ def specs(args):
 def gather(args):
     """(view, any_source_ok) for the sources and clock in args."""
     now = args.now or merge.utcnow()
-    todo = specs(args)
-    with ThreadPoolExecutor(max_workers=len(todo)) as pool:
-        futures = [pool.submit(source.load, spec, args.timeout, runner=args.runner, stdin=args.stdin)
-                   for spec in todo]
-    snaps, errors = [], []
-    for fut in futures:
-        try:
-            snaps.append(fut.result())
-        except source.SourceError as e:
-            errors.append((e.spec, e.reason))
+    snaps, errors = source.load_all(specs(args), args.timeout, runner=args.runner, stdin=args.stdin)
     return merge.merge(snaps, errors, now), now, bool(snaps)
 
 

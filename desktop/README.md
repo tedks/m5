@@ -51,15 +51,12 @@ and there is no wait for the network at login (unreachable hosts show as
 
 The BLE pair (`quotawatch-ble.{service,timer}`, every 5 minutes) needs the
 `quotawatch.ble` module and `bleak` for that python3. It runs
-`quotawatch ble send --source -`, plus `--address $QUOTAWATCH_BLE_ADDRESS`
-when that is set, and feeds it the output of `$QUOTAWATCH_BLE_SNAPSHOT_CMD`
-(Home Manager: `ble.snapshotCommand`).
-
-Current limitation: `ble send` reads one `quota-snapshot/1` document, and no
-quotawatch command prints one (`quotawatch snapshot` prints the merged
-multi-host view, which `ble send` rejects), so the default command is
-`token-usage snapshot --panes` and covers this host only; for another
-host, set it to e.g. `ssh HOST token-usage snapshot --panes`.
+`quotawatch ble send --timeout 20`, plus `--address $QUOTAWATCH_BLE_ADDRESS`
+when that is set, and reads the same `QUOTAWATCH_SOURCES` as the bar (Home
+Manager: `sources`), so it can send another host's meters, or several hosts
+merged (per meter the newest reading). A failing source is logged and the
+lines come from the rest; if every source fails nothing is sent and the run
+fails.
 
 **2. Nix**, without installing anything:
 
@@ -89,7 +86,6 @@ default):
     bar.enable = true;              # user service + timer: bar --write every bar.interval (60) s
     # ble.enable = true;            # user service + timer: ble send every ble.interval (300) s
     # ble.address = "AA:BB:CC:DD:EE:FF";   # default null: scan
-    # ble.snapshotCommand = "ssh framework0 token-usage snapshot --panes";
   };
 }
 ```
