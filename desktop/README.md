@@ -50,13 +50,16 @@ and there is no wait for the network at login (unreachable hosts show as
 `~` until the next tick). The units assume `$HOME` has no spaces.
 
 The BLE pair (`quotawatch-ble.{service,timer}`, every 5 minutes) needs the
-`quotawatch.ble` module and `bleak` for that python3. It pipes
-`$QUOTAWATCH_BLE_SNAPSHOT_CMD` (default `token-usage snapshot --panes`; set
-it in the env file, e.g. to an `ssh HOST token-usage snapshot --panes`)
-into `quotawatch ble send --source -`, plus `--address
-$QUOTAWATCH_BLE_ADDRESS` when that is set. It does not use `quotawatch
-snapshot`: `ble send` takes one `quota-snapshot/1` document, and the merged
-view that `snapshot` prints is rejected.
+`quotawatch.ble` module and `bleak` for that python3. It runs
+`quotawatch ble send --source -`, plus `--address $QUOTAWATCH_BLE_ADDRESS`
+when that is set, and feeds it the output of `$QUOTAWATCH_BLE_SNAPSHOT_CMD`
+(Home Manager: `ble.snapshotCommand`).
+
+Current limitation: `ble send` reads one `quota-snapshot/1` document, and no
+quotawatch command prints one (`quotawatch snapshot` prints the merged
+multi-host view, which `ble send` rejects), so the default command is
+`token-usage snapshot --panes` and covers this host only; for another
+host, set it to e.g. `ssh HOST token-usage snapshot --panes`.
 
 **2. Nix**, without installing anything:
 
