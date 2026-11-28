@@ -11,9 +11,10 @@
 #   explicitly below so the arithmetic is visible). Sources are fetched
 #   concurrently (8 at a time, at most 64) under one shared 20 s deadline,
 #   so a normal run takes at most about 20 s plus rendering.
-#   TimeoutStartSec=45 is the backstop for anything quotawatch cannot bound
-#   itself (a file source on a hung network mount, a bug); systemd then kills
-#   the whole control group, ssh children included.
+#   A file source blocked on a hung network mount is abandoned at that
+#   deadline too. TimeoutStartSec=45 is the backstop for anything else
+#   quotawatch cannot bound itself (a bug); systemd then kills the whole
+#   control group, ssh children included.
 # - A run that is killed (that timeout, or any signal) never reaches
 #   quotawatch's own fallback, so the old line would stay in the file looking
 #   current. ExecStopPost= therefore rewrites the file with the fallback line

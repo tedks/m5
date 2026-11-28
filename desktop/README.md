@@ -114,9 +114,11 @@ Each command takes repeatable `--source SPEC`; without it,
 
 Sources are fetched concurrently, at most 8 at a time (and at most 64 in
 all), under one `--timeout` deadline (default 20 s). Each source's document
-is capped at 8 MiB. A file or stdin source on a hung mount cannot be
-interrupted from inside quotawatch; under systemd, the unit's
-`TimeoutStartSec` ends such a run.
+is capped at 8 MiB, and a command source is killed as soon as its output
+passes that. A file or stdin source that blocks (a hung network mount, a
+pipe nobody writes to) cannot be interrupted, but quotawatch stops waiting
+for it at the deadline and reports it as timed out, so the command still
+finishes on time.
 A failing source does not hide the others: the bar marks it with `~` and the
 board names it with its reason.
 
