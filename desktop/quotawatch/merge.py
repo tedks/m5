@@ -22,14 +22,16 @@ snapshot`); it is not a contract and may change with the frontend.
 Rules (docs/specs/quota-service.md, "Several hosts"):
 - Meters are account-wide. Per id the winner is, in order: the newest
   observed_at; a live reading over one expired at `now`; the higher
-  used_percent; the later resets_at; the host whose name sorts first. The
+  used_percent; the later resets_at; the host whose name sorts first
+  (plain str comparison, i.e. by code point). The
   result does not depend on source order.
 - A reading observed more than MAX_FUTURE_SECONDS after `now` is not
   eligible: it is left out and named in its host's errors as
   `meters.<id>`, so one skewed clock cannot mask the other hosts.
 - burn_pct_per_hour and exhausts_before_reset are one host's measurement.
   When the winner has no burn, both come from the freshest other eligible
-  reading of the same window (same id and resets_at) that has one;
+  reading of the same window (same id and resets_at) that has a burn and is
+  not stale at `now` (readings without a burn are skipped, not chosen);
   `burn_host` names the host they came from (null when there is no burn).
   exhausts_before_reset is then contract.exhausts() of that burn with the
   winner's own percent and times, never the donor's verdict.
@@ -130,8 +132,11 @@ def _pick_meters(readings, now):
         best = max(group, key=lambda m: _rank(m, now))
         best = dict(best, burn_host=best["host"] if best["burn_pct_per_hour"] is not None else None)
         if best["burn_pct_per_hour"] is None:
+            # freshest other reading of the same window that has a burn and is
+            # not stale; equal ages go to the host whose name sorts first
             donors = [m for m in group if m is not best and m["burn_pct_per_hour"] is not None
-                      and m["resets_at"] == best["resets_at"] and m["resets_at"] is not None]
+                      and m["resets_at"] == best["resets_at"] and m["resets_at"] is not None
+                      and not is_stale(parse_time(m["observed_at"]), now)]
             if donors:
                 d = max(donors, key=lambda m: parse_time(m["observed_at"]))
                 best.update(burn_pct_per_hour=d["burn_pct_per_hour"], burn_host=d["host"],
