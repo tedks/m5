@@ -130,7 +130,13 @@ def _row(name, pane, model, turns, cached, ctx, share):
 
 
 def _seat_name(seat):
+    """The worktree minus a '<project>-' prefix ('webapp-lane-a' -> 'lane-a').
+    A worktree equal to the project, 'master', 'main', or one that would be
+    left empty renders as itself; a subagent adds '/<agent>'."""
     name = seat.get("worktree") or "?"
+    prefix = f"{seat.get('project')}-"
+    if name.startswith(prefix) and len(name) > len(prefix):
+        name = name[len(prefix):]
     session = seat.get("session") or ""
     if "/" in session:
         name += "/" + session.split("/", 1)[1]
