@@ -26,7 +26,7 @@
   {"key": "k", "condition": "broad", "phase": "breach", "since": "2026-11-28T07:30:00Z",
    "recovered": null, "session": null, "project": null, "model": null, "pane": null, "detail": null},
   {"key": "k2", "condition": "turns", "phase": "recovered", "since": "2026-11-28T06:30:00Z",
-   "recovered": null, "session": null, "project": null, "model": null, "pane": null, "detail": null}
+   "recovered": "2026-11-28T07:10:00Z", "session": null, "project": null, "model": null, "pane": null, "detail": null}
  ],
  "errors": {"seats": "partial", "posture": "token-usage posture failed"}
 }

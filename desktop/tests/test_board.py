@@ -40,10 +40,10 @@ class TestBoard(unittest.TestCase):
         self.assertIn("71.2M", lines[i])
         self.assertTrue(lines[i].endswith("64%"))
         seat = lines[i + 1]
-        for part in ("  webapp-lane-a ", "%212", "opus-5-5", "310", "58.0M", "190k", "52%", "! turns cached"):
+        for part in ("  lane-a ", "%212", "opus-5-5", "310", "58.0M", "190k", "52%", "! turns cached"):
             self.assertIn(part, seat)
-        self.assertIn("webapp-lane-a/agent-a1", lines[i + 2])
-        self.assertTrue(line(self.text, "  device-env").endswith("(idle)"))
+        self.assertIn("  lane-a/agent-a1b2", lines[i + 2])
+        self.assertTrue(line(self.text, "  env ").endswith("(idle)"))
 
     def test_recovered_incident_in_last_24h(self):
         self.assertIn("recovered 8h40m ago", line(self.text, "  context"))
@@ -54,7 +54,7 @@ class TestBoard(unittest.TestCase):
         self.assertNotIn("\x1b", self.text)
         coloured = board.render(merge([self.a], [], NOW), NOW, color=True)
         self.assertIn("\x1b[31mClaude 5h", coloured)
-        self.assertIn("\x1b[2m  device-env", coloured)
+        self.assertIn("\x1b[2m  env ", coloured)
 
     def test_merged_names_hosts_and_failures(self):
         v = merge([self.a, fixture(B)], [("ssh:agenthost-c", "timed out after 20s")], NOW)
@@ -87,6 +87,21 @@ class TestBoard(unittest.TestCase):
         self.assertEqual(text[meters_end + 1], "  seats unavailable: scan failed")
         self.assertEqual(text[-2:], ["INCIDENTS", "  incidents unavailable: tripwire state unreadable"])
         self.assertEqual(text[1], "  config unavailable: odd")  # unknown parts stay under the header
+
+    def test_seat_names(self):
+        def name(project, worktree, session="s"):
+            return board._seat_name({"project": project, "worktree": worktree, "session": session})
+        self.assertEqual([name("webapp", "webapp-lane-a"), name("device", "device-env"),
+                          name("device", "device"), name("infra", "master"), name("api", "main"),
+                          name("api", "api-"), name("api", ""), name("webapp", "webapp-x", "p/agent-1")],
+                         ["lane-a", "env", "device", "master", "main", "api-", "?", "x/agent-1"])
+
+    def test_failed_seats_not_rendered_as_empty(self):
+        snap = copy.deepcopy(self.a)
+        snap.update(seats=[], projects=[], errors={"seats": "transcript scan failed"})
+        text = board.render(merge([contract.validate_snapshot(snap)], [], NOW), NOW)
+        self.assertIn("PROJECT/SEAT", text)
+        self.assertIn("  seats unavailable: transcript scan failed", text)
 
     def test_used_rounds_half_up(self):
         snap = copy.deepcopy(self.a)
