@@ -95,7 +95,7 @@ class Privacy(SnapshotCase):
 
     def test_detail_is_each_conditions_numeric_summary(self):
         good = {"turns": ("turns/h 315>300", None),
-                "cached": ("cached/h 60.2M>60.0M",),
+                "cached": ("cached/h 60.2M>60.0M", "cached/h 1.2B>60.0M"),
                 "context": ("avg ctx 127.8k-387.5k>100.0k for 30m", "avg ctx 430.0k>400.0k for 30m"),
                 "broad": ("broad searches/60m 5>3",)}
         bad = ("prompt: disclose the private notes", "turns/h 315>300 and more",
@@ -227,6 +227,42 @@ class SecondRound(SnapshotCase):
         contract.validate_snapshot(self.snap, strict=True)
         inc["session"] = None                      # an incident always names its session
         self.rejects("session")
+
+    def test_session_id_is_short(self):
+        self.snap["seats"][0]["session"] = "sk-ant-api03-" + "A" * 60
+        self.rejects("session")
+        self.setUp()
+        self.snap["seats"][0]["session"] = "a" * 64 + "/" + "b" * 64      # parent/agent, each bounded
+        contract.validate_snapshot(self.snap, strict=True)
+        self.snap["seats"][0]["session"] = "a" * 64 + "/" + "b" * 65
+        self.rejects("session")
+
+    def test_digits_are_ascii(self):
+        inc = self.snap["incidents"][0]
+        inc["detail"] = "turns/h \u0663\u0661\u0665>300"                  # Arabic-Indic digits
+        self.rejects("detail")
+        self.setUp()
+        self.snap["seats"][0]["pane"] = "%\u0663"
+        self.rejects("pane")
+
+    def test_tilde_only_marks_a_generated_label(self):
+        seat = self.snap["seats"][0]
+        for good in ("a_b~1a2b3c4d", "x" * 55 + "~deadbeef", "plain", "x" * 64, "(unknown)"):
+            seat["project"] = good
+            contract.validate_snapshot(self.snap, strict=True)
+        for bad in ("a~b", "~1a2b3c4d", "a~1A2B3C4D", "x" * 56 + "~deadbeef", "a~1a2b3c4", "a~1a2b3c4d5",
+                    "bad\udcffname", "x" * 65):
+            seat["project"] = bad
+            self.rejects("project")
+        seat["project"] = "plain"
+        seat["worktree"] = "wt~x"
+        self.rejects("worktree")
+
+    def test_b_suffix_in_every_detail(self):
+        inc = self.snap["incidents"][0]
+        self.snap["incidents"] = [inc]
+        inc["detail"] = "turns/h 1.2B>300"
+        contract.validate_snapshot(self.snap, strict=True)
 
     def test_duplicate_incident_keys(self):
         self.snap["incidents"].append(dict(self.snap["incidents"][0]))
