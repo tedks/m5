@@ -1,0 +1,20 @@
+id: m5-qd-bazel-wire
+title: Run the Bazel wire-contract target after the Linux encoder was added
+desc: '//:ble_wire_contract_test gained desktop/quotawatch/ble.py as an input and
+  a staged file in tools/bazel-ble-wire-test.sh (PR #34). The script passes when run
+  directly with python3; the Bazel target itself was not run during the work because
+  the dev host''s disk was nearly full. Run: nix develop .#buildinfra --command bazel
+  test //:ble_wire_contract_test'
+type: task
+component: desktop
+release:
+reporter: Ted Smith <tedks@riseup.net>
+status: unstarted
+disposition:
+creation_time: 2026-11-28T09:50:11-00:00
+references: []
+log_events:
+- time: 2026-11-28T09:50:11-00:00
+  who: Ted Smith
+  what: created
+  comment: ""
