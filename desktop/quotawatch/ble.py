@@ -218,10 +218,14 @@ def load_snapshot(spec):
     return contract.validate_snapshot(json.loads(text))
 
 
+def _now():
+    return datetime.now(timezone.utc)
+
+
 def _snapshot_lines(args):
     source = args.source_pos if getattr(args, "source_pos", None) is not None else args.source
     snapshot = load_snapshot(source)
-    return lines(snapshot, datetime.now(timezone.utc), limit=args.limit)
+    return lines(snapshot, _now(), limit=args.limit)
 
 
 def _reporting(handler):
