@@ -113,11 +113,33 @@ class TestUnavailable(unittest.TestCase):
         text = seg(view([contract.validate_snapshot(snap)], self.now), self.now)
         self.assertEqual(text, "C ? · X wk 15% 5d18h · G 3p 100% 3d13h !2 ~ 08:00")
 
-    def test_failed_reader_on_another_host_still_marks_the_provider(self):
-        b = copy.deepcopy(fixture(B))
-        b["errors"] = {"meters.anthropic": "reader failed"}
-        self.assertTrue(seg(view([self.a, contract.validate_snapshot(b)], self.now), self.now)
-                        .startswith("C ? · X wk 15%"))
+    def test_failed_reader_on_one_host_while_another_reports_fresh(self):
+        # host a's anthropic reader failed; host b reports anthropic freshly: b's number and '~'
+        a = copy.deepcopy(self.a)
+        a["meters"] = [m for m in a["meters"] if m["provider"] != "anthropic"]
+        a["errors"] = {"meters.anthropic": "reader failed"}
+        now = at("2026-11-28T08:00:30Z")
+        text = seg(view([contract.validate_snapshot(a), fixture(B)], now), now)
+        self.assertEqual(text, "C wk 63% 4d01h · X wk 15% 5d17h · G 3p 100% 3d13h !2 ~ 08:00")
+
+    def test_failed_reader_on_both_hosts(self):
+        snaps = []
+        for snap in (self.a, fixture(B)):
+            s = copy.deepcopy(snap)
+            s["meters"] = [m for m in s["meters"] if m["provider"] != "anthropic"]
+            s["errors"] = {"meters.anthropic": "reader failed"}
+            snaps.append(contract.validate_snapshot(s))
+        now = at("2026-11-28T08:00:30Z")
+        text = seg(view(snaps, now), now)
+        self.assertTrue(text.startswith("C ? · X wk 15%"), text)
+        self.assertTrue(text.endswith(" ~ 08:00"), text)
+
+    def test_only_scoped_fresh_is_question_mark(self):
+        # every anthropic account-wide reading expired; the scoped weekly Fable one is still fresh
+        now = at("2026-11-28T10:00:01Z")
+        meters = [m for m in self.a["meters"] if m["id"] != "anthropic.seven_day"]
+        text = seg(view([with_meters(self.a, meters)], now), now)
+        self.assertTrue(text.startswith("C ? · X wk 15%"), text)
 
     def test_dropped_account_wide_reading_is_not_replaced_by_a_scoped_one(self):
         # at 07:50 host a's 5h and weekly readings (07:57) are 420 s ahead; only the

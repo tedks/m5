@@ -10,11 +10,14 @@ strictly tighter; on a tie the account-wide window is shown. The window name
 is the meter label minus its first word ("Claude 5h" -> "5h"), else derived
 from window_minutes. Percents round half up (90.5 -> 91), like the BLE lines.
 
-`<letter> ?` replaces the reading when every meter of a provider is expired
-or stale, when a host names `meters.<provider>` in its errors (the reader
-failed), or when a reading of that provider was dropped as too far ahead of
-the clock and no other host supplied that meter (so a scoped meter never
-stands in for a dropped account-wide one). `!N` counts open (phase breach)
+`<letter> ?` replaces the reading when no host supplies a fresh (not
+expired, not stale) account-wide meter for that provider and it has meters
+or trouble: its readings are all expired or stale, a host names
+`meters.<provider>` in its errors (the reader failed), or a reading was
+dropped as too far ahead of the clock. A scoped meter never stands in for a
+missing account-wide one. When another host does supply a fresh
+account-wide reading, that reading is shown (meters are account-wide) and
+the failing host's error sets `~`. `!N` counts open (phase breach)
 incidents. `~` means a source failed, a host's store is older than 20
 minutes (or of unknown age), or a host reported any error. With nothing to
 show at all the line is `quota ?` plus those markers.
@@ -79,31 +82,33 @@ def tightest(meters):
     return max(fresh, key=lambda m: (m["used_percent"], not is_scoped(m["id"])))
 
 
-def _unavailable(view, provider):
-    """A reader failed for `provider` on some host, or one of its readings was
-    dropped as ahead of the clock and no other host supplied that meter."""
-    if any(f"meters.{provider}" in (h.get("errors") or {}) for h in view["hosts"]):
-        return True
-    have = {m.get("id") for m in view["meters"]}
-    return any(d.get("provider") == provider and d.get("id") not in have for d in view.get("dropped", ()))
+def _troubled(view, provider):
+    """Some host names `meters.<provider>` in its errors (its reader failed), or
+    a reading of `provider` was dropped as too far ahead of the clock."""
+    return (any(f"meters.{provider}" in (h.get("errors") or {}) for h in view["hosts"])
+            or any(d.get("provider") == provider for d in view.get("dropped", ())))
 
 
 def _parts(view):
-    """[(text, duration or None, used or None)] per provider that has meters or is unavailable."""
+    """[(text, duration or None, used or None)] per provider that has meters or trouble.
+
+    A provider shows a reading only when some host supplies a fresh (not
+    expired, not stale) account-wide one; scoped meters then compete for
+    the tightest but never stand in for a missing account-wide reading.
+    Otherwise it shows `<letter> ?` when it has meters or trouble at all.
+    A failure on one host does not blank a provider another host reports:
+    meters are account-wide, and the host's error still sets `~`."""
     parts = []
     for provider, letter in LETTERS:
         ms = [m for m in view["meters"] if m.get("provider") == provider]
-        if _unavailable(view, provider):
+        fresh = [m for m in ms if not m.get("expired") and m.get("used_percent") is not None
+                 and not m.get("stale")]
+        if any(not is_scoped(m["id"]) for m in fresh):
+            t = tightest(fresh)
+            head = " ".join(x for x in (letter, _window(t), percent(t['used_percent'])) if x)
+            parts.append((head, duration(t.get("seconds_to_reset")), t["used_percent"]))
+        elif ms or _troubled(view, provider):
             parts.append((f"{letter} ?", None, None))
-            continue
-        if not ms:
-            continue
-        t = tightest(ms)
-        if t is None:
-            parts.append((f"{letter} ?", None, None))
-            continue
-        head = " ".join(x for x in (letter, _window(t), percent(t['used_percent'])) if x)
-        parts.append((head, duration(t.get("seconds_to_reset")), t["used_percent"]))
     return parts
 
 

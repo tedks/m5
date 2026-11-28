@@ -193,11 +193,13 @@ Reading the segment, e.g. `C 5h 91% 2h00m · X wk 15% 5d18h · G 3p 100% 3d13h !
   its used percent (rounded half up, like the M5's BLE lines) and the time
   to its reset. A per-model limit appears only when it is tighter than the
   account-wide ones.
-- `?` instead of a reading: every meter of that provider is expired or
-  stale, a host reports that provider's reader failed (`meters.anthropic` in
-  its errors), or a reading was dropped as too far ahead of this machine's
-  clock and no other host has that meter. A per-model limit never stands in
-  for a dropped account-wide one.
+- `?` instead of a reading: no host has a fresh (not expired, not stale)
+  account-wide reading for that provider, because its readings are expired
+  or stale, a host reports its reader failed (`meters.anthropic` in its
+  errors), or a reading was dropped as too far ahead of this machine's
+  clock. A per-model limit never stands in for a missing account-wide one.
+  If one host fails but another reports the provider freshly, that reading
+  is shown (meters are account-wide) and `~` marks the failure.
 - `!N`: N open tripwire incidents.
 - `~`: a host's last completed scan (`store.age_seconds`) is more than 20
   minutes old or it has never been scanned, a source failed, or a host
