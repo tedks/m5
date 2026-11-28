@@ -20,12 +20,9 @@ frontend of that service and holds no numbers of its own:
                            │                              └──────┬───────┘
                            │                                     │ quota-snapshot/1
               ┌────────────┴───────┬───────────────┬─────────────┼──────────────┐
-              ▼                    ▼               ▼
-              ▼              ▼
-      i3status segment      terminal board     M5 over BLE   orgs
-      `usage`   tripwire
-      (Linux desktop)       (CTO, any tmux)    (Linux host)   skill
-      (unchanged)
+              ▼                    ▼               ▼             ▼              ▼
+      i3status segment      terminal board     M5 over BLE   orgs `usage`   tripwire
+      (Linux desktop)       (CTO, any tmux)    (Linux host)   skill          (unchanged)
 
  Android app: unchanged. It scrapes and drives the M5 on its own.
 ```
@@ -114,20 +111,15 @@ producer's boundary test.
   "schema": "quota-snapshot/1",
   "generated_at": TIME,
   "host": "short hostname of the service",
-  "window_minutes": 60,                  // the trailing window seats are
-  measured over
+  "window_minutes": 60,                  // the trailing window seats are measured over
   "store": {"scanned": bool,             // false with --no-scan
-            "age_seconds": int|null},    // since the last
-            completed scan; see below
+            "age_seconds": int|null},    // since the last completed scan; see below
   "meters": [Meter],                     // sorted by id
-  "posture": Posture|null,               // the provider-choice decision;
-  null when unavailable
+  "posture": Posture|null,               // the provider-choice decision; null when unavailable
   "seats": [Seat],                       // order is not significant
   "projects": [Project],                 // order is not significant
-  "incidents": [Incident],               // every open one, and those
-  recovered in the last 24 h
-  "errors": {"<part>": "reason"}         // parts that could not be built;
-  the rest is still valid
+  "incidents": [Incident],               // every open one, and those recovered in the last 24 h
+  "errors": {"<part>": "reason"}         // parts that could not be built; the rest is still valid
 }
 ```
 
@@ -309,8 +301,7 @@ search root a `broad` incident names is a path and is never forwarded.
 ```
 {
   "schema": "quota-observation/1",
-  "source": "linux-scrape.claude",       // [a-z0-9._-]{1,64}; stored as the
-  meter's source
+  "source": "linux-scrape.claude",       // [a-z0-9._-]{1,64}; stored as the meter's source
   "observed_at": TIME,
   "meters": [{"id": METER_ID, "used_percent": 0–100,
               "window_minutes": int|null, "resets_at": TIME|null}]
@@ -349,16 +340,14 @@ account-wide fact from two observers; the newer wins and `source` says which.
 `quotawatch board` renders one snapshot (or several hosts merged) for a CTO:
 
 ```
-agenthost · last scan 2m ago · prefer openai (Anthropic is gated; OpenAI
-remains available)
+agenthost · last scan 2m ago · prefer openai (Anthropic is gated; OpenAI remains available)
 METER        USED  LEFT/h  BURN/h  RESETS   SEEN
 Claude 5h     91%    4.5     7.0   2h00m    3m   ! exhausts before reset
 Claude wk     62%    0.4     0.3   4d02h    3m
 Codex wk      15%    0.6      –    5d18h   41m
 PROJECT/SEAT           PANE  MODEL        TURNS/h  CACHED/h  CTX   SHARE
 webapp                                       400     71.2M          64%
-  webapp-lane-a        %212  opus-5-5        310     58.0M   190k   52%  !
-  turns cached
+  webapp-lane-a        %212  opus-5-5        310     58.0M   190k   52%  ! turns cached
   ...
 ```
 
