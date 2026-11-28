@@ -68,8 +68,11 @@ sponsorship at most. The comparable tools found are all free.
    and status fixtures, so a format change fails a named test.
 3. **A first-run path that needs no fleet tooling**: one command to run the
    service, one to show the board, no tmux or cron assumptions.
-4. **The privacy statement as a tested property**: the counts-only contract
-   and its validators already are; say so on the front page.
+4. **The privacy statement, stated exactly.** The contract's structure is a
+   tested property: no field for content, no full paths, bounded names. Two
+   one-line reason fields remain free text, bounded but not provable; the
+   front page should say "counts and labels only, enforced by a validator,
+   with two bounded reason strings" rather than claim more.
 5. **The scraper shipped separately or behind an explicit opt-in**, with the
    terms caveat next to the switch.
 6. **Lead with the fleet board and the tripwire**, not the wearable.
