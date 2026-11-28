@@ -1,0 +1,21 @@
+id: m5-qd-docs-orgs-move
+title: Update spec and product note when the quota service moves to the orgs repo
+desc: 'The orgs CTO is moving token-usage, the tripwire and the quota service from
+  the private dotfiles repo into the public orgs repo after dotfiles PRs 281 and 282
+  merge (orgs PR 65). When told the cutover is done: change the service row in ''Where
+  the code lives'' in docs/specs/quota-service.md and item 1 of docs/specs/quota-product-note.md,
+  and the README link the dotfiles side uses. The contract stays canonical here; orgs
+  carries a byte-identical vendored copy pinned by sha256.'
+type: task
+component: desktop
+release:
+reporter: Ted Smith <tedks@riseup.net>
+status: unstarted
+disposition:
+creation_time: 2026-11-28T09:50:12-00:00
+references: []
+log_events:
+- time: 2026-11-28T09:50:12-00:00
+  who: Ted Smith
+  what: created
+  comment: ""
