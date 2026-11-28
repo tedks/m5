@@ -11,6 +11,7 @@ import contextlib
 import io
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -157,7 +158,12 @@ class UnitFilesTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp)
         home = os.path.join(tmp, "home")
         os.makedirs(os.path.join(home, ".bin"))
-        os.symlink(LAUNCHER, os.path.join(home, ".bin", "quotawatch"))
+        # A shim instead of a symlink to the launcher: its #!/usr/bin/env
+        # shebang does not resolve in the Nix build sandbox.
+        shim = os.path.join(home, ".bin", "quotawatch")
+        with open(shim, "w", encoding="utf-8") as f:
+            f.write(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(LAUNCHER)} "$@"\n')
+        os.chmod(shim, 0o755)
         runtime = os.path.join(tmp, "run")
         # Hand-substituted specifiers: %h home, %t runtime dir, $$ a literal $.
         argv = re.findall(r"'[^']*'|\S+", line.replace("%h", home).replace("%t", runtime).replace("$$", "$"))
