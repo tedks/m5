@@ -1,0 +1,24 @@
+id: m5-qd-window-bound
+title: 'Contract: bound window_minutes so a huge window is a named rejection, not
+  an OverflowError'
+desc: 'Found by the quota service''s implementer during dotfiles PR 281''s council:
+  contract._window_bounds computes observed + timedelta(minutes=window_minutes), which
+  overflows for a window above about 4.2e9 minutes, while the grammar admits anything
+  below 10**12. validate_snapshot and validate_observation then reject with ''$: malformed
+  (OverflowError)''. The document is rejected either way, so nothing wrong is accepted;
+  the message is unhelpful. At the next change to contract.py (which changes its pinned
+  sha256): bound window_minutes to a sane maximum such as one year in minutes, or
+  compare durations numerically, and add the case to test_contract.py. Pair with m5-qd-inventory-wording.'
+type: task
+component: desktop
+release:
+reporter: Ted Smith <tedks@riseup.net>
+status: unstarted
+disposition:
+creation_time: 2026-11-28T09:55:47-00:00
+references: []
+log_events:
+- time: 2026-11-28T09:55:47-00:00
+  who: Ted Smith
+  what: created
+  comment: ""
