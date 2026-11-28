@@ -1,0 +1,19 @@
+id: m5-q-tray
+title: 'Tray icon for quotawatch: not built, by decision'
+desc: 'docs/specs/quota-service.md ''Desktop form'' records why there is no tray icon:
+  i3bar''s tray is XEmbed only, so an AppIndicator needs a StatusNotifier host this
+  desktop does not run. Revisit only if the bar segment plus terminal board prove
+  too little.'
+type: task
+component: desktop
+release:
+reporter: Ted Smith <tedks@riseup.net>
+status: unstarted
+disposition:
+creation_time: 2026-11-28T09:50:12-00:00
+references: []
+log_events:
+- time: 2026-11-28T09:50:12-00:00
+  who: Ted Smith
+  what: created
+  comment: ""
