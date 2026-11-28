@@ -19,14 +19,14 @@ after `--`, never interpreted by a local shell.
 Bounds. `timeout` bounds a command's whole run (the child is killed) and,
 for unix:, one deadline across connect, request and reading the reply. Every
 source's document is capped at MAX_BYTES (8 MiB; a snapshot is a few hundred
-KB at most): a larger file, stdin, command output or reply is an error. Files
-and stdin are read with no timeout: a read that blocks on a hung network
-mount cannot be interrupted from inside the process, and the systemd units'
-TimeoutStartSec is the documented backstop. A command's output is captured
-whole before the cap is checked. load_all runs at most MAX_WORKERS (8)
-sources at a time under one shared deadline (a source that waited for a
-worker gets only what is left) and refuses more than MAX_SOURCES (64), so a
-run takes about `timeout` however many sources it has.
+KB at most): a larger file, stdin or reply is an error, and a command is
+killed as soon as its output passes the cap (its stderr keeps only its last
+64 KiB). load_all runs at most MAX_WORKERS (8) sources at a time under one
+shared deadline (a source that waited for a worker gets only what is left)
+and refuses more than MAX_SOURCES (64). A file or stdin read that blocks (a
+hung network mount, a FIFO nobody writes to) cannot be interrupted, but
+load_all abandons it at the deadline and reports it as timed out, so a run
+takes about `timeout` however many sources it has and whatever they do.
 
 Every document goes through contract.validate_snapshot. Any failure raises
 SourceError(spec, reason) with a one-line reason.
@@ -36,9 +36,10 @@ import os
 import re
 import socket
 import subprocess
+import selectors
 import sys
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 
 from . import contract
 
@@ -66,18 +67,56 @@ class SourceError(Exception):
         super().__init__(f"{spec}: {self.reason}")
 
 
-def run(argv, timeout):
+class OutputTooLarge(Exception):
+    pass
+
+
+STDERR_KEEP = 64 * 1024  # stderr is only mined for its last line
+
+
+def run(argv, timeout, cap=None):
     """The default command runner: (returncode, stdout bytes, stderr bytes).
 
-    Raises TimeoutError when the command outlives `timeout` (the child is
-    killed) and OSError when it cannot be started. Tests inject a runner with
-    the same shape.
+    stdout is read as it arrives and the child is killed as soon as it passes
+    `cap` bytes (default MAX_BYTES): OutputTooLarge. stderr keeps only its
+    last STDERR_KEEP bytes. Raises TimeoutError when the command outlives
+    `timeout` (the child is killed) and OSError when it cannot be started.
+    Tests inject a runner with the same (argv, timeout) shape.
     """
+    cap = MAX_BYTES if cap is None else cap
+    deadline = time.monotonic() + timeout
+    p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    out, err = bytearray(), bytearray()
     try:
-        p = subprocess.run(argv, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL)
-    except subprocess.TimeoutExpired:
-        raise TimeoutError from None
-    return p.returncode, p.stdout, p.stderr
+        with selectors.DefaultSelector() as sel:
+            sel.register(p.stdout, selectors.EVENT_READ, out)
+            sel.register(p.stderr, selectors.EVENT_READ, err)
+            while sel.get_map():
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise TimeoutError
+                for key, _ in sel.select(left):
+                    chunk = os.read(key.fd, 65536)
+                    if not chunk:
+                        sel.unregister(key.fileobj)
+                        continue
+                    key.data.extend(chunk)
+                    if key.data is out and len(out) > cap:
+                        raise OutputTooLarge
+                    if key.data is err and len(err) > STDERR_KEEP:
+                        del err[:-STDERR_KEEP]
+        try:
+            p.wait(max(0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            raise TimeoutError from None
+    except BaseException:
+        p.kill()
+        p.wait()
+        raise
+    finally:
+        p.stdout.close()
+        p.stderr.close()
+    return p.returncode, bytes(out), bytes(err)
 
 
 def load(spec, timeout=20, *, runner=None, stdin=None):
@@ -88,6 +127,8 @@ def load(spec, timeout=20, *, runner=None, stdin=None):
         raise
     except TimeoutError:
         raise SourceError(spec, f"timed out after {timeout:g}s") from None
+    except OutputTooLarge:
+        raise SourceError(spec, f"larger than {MAX_BYTES // (1024 * 1024)} MiB (command killed)") from None
     except OSError as e:
         raise SourceError(spec, getattr(e, "strerror", None) or str(e) or type(e).__name__) from None
     try:
@@ -100,28 +141,60 @@ def load(spec, timeout=20, *, runner=None, stdin=None):
         raise SourceError(spec, f"contract violation: {e}") from None
 
 
+GRACE_SECONDS = 0.5  # after the deadline, for a bounded source to report its own reason
+
+
 def load_all(specs, timeout=20, *, runner=None, stdin=None):
     """Load specs concurrently, at most MAX_WORKERS at a time, all under one
-    deadline `timeout` seconds away: (snapshots, [(spec, reason)]) in spec order. Only SourceError is collected; anything
-    else (a bug) propagates. More than MAX_SOURCES specs is TooManySources."""
+    deadline `timeout` seconds away: (snapshots, [(spec, reason)]) in spec
+    order. Only SourceError is collected; anything else (a bug) propagates.
+    More than MAX_SOURCES specs is TooManySources.
+
+    Workers are daemon threads that the caller abandons at the deadline (plus
+    GRACE_SECONDS): a source still running then, such as a file read blocked
+    on a hung mount or a stdin nobody writes to, is reported as timed out and
+    its thread is left behind. It cannot be interrupted, but it holds neither
+    the caller nor the process's exit."""
     if len(specs) > MAX_SOURCES:
         raise TooManySources(f"at most {MAX_SOURCES} sources, got {len(specs)}")
     deadline = time.monotonic() + timeout
+    results = [None] * len(specs)
+    pending = list(enumerate(specs))
+    done = threading.Condition()
 
-    def bounded(spec):  # a source that waited for a worker gets only the time that is left
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise SourceError(spec, f"timed out after {timeout:g}s (waiting for a worker)")
-        return load(spec, remaining, runner=runner, stdin=stdin)
+    def worker():
+        while True:
+            with done:
+                if not pending:
+                    return
+                i, spec = pending.pop(0)
+            remaining = deadline - time.monotonic()
+            try:
+                if remaining <= 0:  # waited for a worker until nothing was left
+                    raise SourceError(spec, f"timed out after {timeout:g}s (waiting for a worker)")
+                result = load(spec, remaining, runner=runner, stdin=stdin)
+            except BaseException as e:  # handed to the caller: SourceError collected, bugs re-raised
+                result = e
+            with done:
+                results[i] = result
+                done.notify_all()
 
-    with ThreadPoolExecutor(max_workers=max(1, min(MAX_WORKERS, len(specs)))) as pool:
-        futures = [pool.submit(bounded, spec) for spec in specs]
+    for _ in range(max(1, min(MAX_WORKERS, len(specs)))):
+        threading.Thread(target=worker, daemon=True, name="quotawatch-source").start()
+    with done:
+        done.wait_for(lambda: all(r is not None for r in results),
+                      max(0, deadline - time.monotonic()) + GRACE_SECONDS)
+        finished = list(results)
     snaps, errors = [], []
-    for fut in futures:
-        try:
-            snaps.append(fut.result())
-        except SourceError as e:
-            errors.append((e.spec, e.reason))
+    for spec, r in zip(specs, finished):
+        if r is None:
+            errors.append((spec, f"timed out after {timeout:g}s (still running; abandoned)"))
+        elif isinstance(r, SourceError):
+            errors.append((r.spec, r.reason))
+        elif isinstance(r, BaseException):
+            raise r
+        else:
+            snaps.append(r)
     return snaps, errors
 
 

@@ -4,15 +4,21 @@ import json
 import os
 import socket
 import socketserver
+import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
 
-from helpers import A
+from unittest import mock
+
+from helpers import A, at
+from quotawatch import cli
 from quotawatch import source
 from quotawatch.source import SourceError, load
 
+DESKTOP = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(A))))
 with open(A, "rb") as _f:
     GOOD = _f.read()
 
@@ -286,6 +292,74 @@ class TestBounds(unittest.TestCase):
         late = [t for at_, t in seen if at_ - start > 0.2]
         self.assertTrue(late and all(t < 0.3 for t in late), seen)
         self.assertLess(time.monotonic() - start, 1.0)
+
+
+class TestRound2Bounds(unittest.TestCase):
+    """Council round 2: command output read incrementally; blocked sources abandoned."""
+
+    def test_command_killed_when_output_passes_the_cap(self):
+        start = time.monotonic()
+        with self.assertRaises(source.OutputTooLarge):  # writes forever; must not be buffered whole
+            source.run([sys.executable, "-c", "import sys\nwhile True: sys.stdout.write('x' * 65536)"],
+                       10, cap=100_000)
+        self.assertLess(time.monotonic() - start, 5)
+
+    def test_load_reports_the_kill(self):
+        with mock.patch.object(source, "MAX_BYTES", 1000), \
+                mock.patch.object(source, "COMMAND", (sys.executable, "-c", "print('x' * 5000)")):
+            with self.assertRaises(SourceError) as cm:
+                load("local", 10)
+        self.assertIn("command killed", cm.exception.reason)
+
+    def test_stderr_is_bounded(self):
+        code, out, err = source.run(
+            [sys.executable, "-c", "import sys\nsys.stderr.write('e' * 1_000_000 + '\\nlast line\\n')"], 10)
+        self.assertEqual(code, 0)
+        self.assertLessEqual(len(err), source.STDERR_KEEP)
+        self.assertTrue(err.endswith(b"last line\n"))
+
+    def fifo(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        path = os.path.join(d.name, "fifo")
+        os.mkfifo(path)
+
+        def release():  # let the abandoned reader thread finish: open for writing, then close
+            try:
+                os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
+            except OSError:
+                pass
+        self.addCleanup(release)
+        return path
+
+    def test_blocked_file_source_is_abandoned_at_the_deadline(self):
+        path = self.fifo()
+        start = time.monotonic()
+        snaps, errors = source.load_all(["file:" + path, A], 0.5)
+        self.assertLess(time.monotonic() - start, 0.5 + source.GRACE_SECONDS + 0.5)
+        self.assertEqual([s["host"] for s in snaps], ["agenthost-a"])
+        self.assertEqual(errors, [("file:" + path, "timed out after 0.5s (still running; abandoned)")])
+
+    def test_bar_returns_with_a_blocked_source(self):
+        path = self.fifo()
+        out = io.StringIO()
+        start = time.monotonic()
+        code = cli.main(["bar", "--source", "file:" + path, "--timeout", "0.5",
+                         "--now", "2026-11-28T08:00:00Z"], out=out)
+        self.assertLess(time.monotonic() - start, 2)
+        self.assertEqual((code, out.getvalue()),
+                         (0, "quota ? ~ " + cli.bar.clock_text(at("2026-11-28T08:00:00Z")) + "\n"))
+
+    def test_process_exits_with_a_thread_still_blocked(self):
+        path = self.fifo()
+        code = ("import sys; from quotawatch import source\n"
+                "snaps, errors = source.load_all(['file:' + sys.argv[1]], 0.3)\n"
+                "print(errors[0][1])\n")
+        start = time.monotonic()
+        p = subprocess.run([sys.executable, "-c", code, path], cwd=DESKTOP, capture_output=True, text=True, timeout=10)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn("abandoned", p.stdout)
+        self.assertLess(time.monotonic() - start, 5)
 
 
 if __name__ == "__main__":
