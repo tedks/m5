@@ -1,0 +1,21 @@
+id: m5-q-i3status-default
+title: Decide whether the fleet's i3status config gets the quota segment
+desc: 'Owner decision. The dotfiles installer for the quotawatch bar deliberately
+  does not edit the shared i3status config: adding the read_file block there would
+  show the segment on every desktop host that deploys dotfiles, and the work order
+  said nothing enabled by default. Options: leave it manual per host; add it to the
+  shared config with format_bad so hosts without the timer show ''quota -''; or a
+  per-host include.'
+type: task
+component: desktop
+release:
+reporter: Ted Smith <tedks@riseup.net>
+status: unstarted
+disposition:
+creation_time: 2026-11-28T09:50:12-00:00
+references: []
+log_events:
+- time: 2026-11-28T09:50:12-00:00
+  who: Ted Smith
+  what: created
+  comment: ""
