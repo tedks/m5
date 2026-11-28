@@ -31,13 +31,20 @@ Mapping, Codex (GET chatgpt.com/backend-api/wham/usage; the body, or its
 rate_limit object alone as in the recorded fixture):
   a window with limit_window_seconds 604800 -> openai (10080 min)
   a window with limit_window_seconds 18000  -> openai.secondary (300 min)
-  by window length, never by position; reset_at is Unix seconds.
+  by window length, never by position; reset_at is Unix seconds. A window
+  that fits neither length is dropped, as the spec requires of every reader.
 
 A reading that cannot be read is dropped, never clamped or guessed: a percent
 that is not a finite number in 0..100, a window of unknown length, a scoped
-limit with no model name, a model name seen under two spellings, and a reading
-whose reset time is not after observed_at (the page is showing a window that
-has already reset; the contract would reject the whole document for it).
+limit with no model name, a model name seen under two spellings, a reset time
+that is present but unreadable, a reset not after observed_at (the page shows a
+window that has already reset), and a reset more than one window (+300 s) after
+observed_at (the classic seconds-for-milliseconds or time-zone slip). The
+contract rejects a whole document for any one of the last two, so they are
+checked per reading and the rest still go out. Each drop is named, by meter id
+or response field and a fixed reason, in the optional `dropped` list the
+parsers append to; nothing from the body but the id is in it. An absent or null
+reset is not a drop: the meter goes out with resets_at null.
 """
 import argparse
 import http.client
@@ -49,7 +56,7 @@ import socket
 import stat
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
 from . import contract
@@ -102,27 +109,34 @@ def _observed(observed_at):
     return observed_at
 
 
+BAD_RESET = object()  # a reset time was given but cannot be read: the reading is dropped
+
+
 def _iso_reset(v):
-    """An ISO-8601 reset time with an offset, as a contract TIME; None if unreadable."""
-    if not isinstance(v, str):
+    """An ISO-8601 reset time with an offset as a contract TIME; None if absent, else BAD_RESET."""
+    if v is None:
         return None
+    if not isinstance(v, str):
+        return BAD_RESET
     try:
         dt = datetime.fromisoformat(v)
     except ValueError:
-        return None
+        return BAD_RESET
     if dt.tzinfo is None:
-        return None  # a reset with no zone is not a time we can state
+        return BAD_RESET  # a reset with no zone is not a time we can state
     return _iso(dt)
 
 
 def _unix_reset(v):
-    """Unix seconds as a contract TIME; None if unreadable."""
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v <= 0:
+    """Unix seconds as a contract TIME; None if absent, else BAD_RESET."""
+    if v is None:
         return None
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or v <= 0:
+        return BAD_RESET
     try:
         return _iso(datetime.fromtimestamp(v, timezone.utc))
     except (OverflowError, OSError, ValueError):
-        return None
+        return BAD_RESET
 
 
 def _integral(v):
@@ -137,13 +151,53 @@ def model_slug(display_name):
     return re.sub(r"[^a-z0-9]+", "_", display_name.lower()).strip("_")
 
 
-def _finish(source, observed, meters, what):
-    """Drop readings already past their reset, then build and validate the document."""
+MAX_METERS = 32  # contract.OBSERVATION_TOP: an observation carries at most 32 meters
+PAST_RESET = "reset is not after observed_at"
+FAR_RESET = "reset is more than one window after observed_at (a units or time-zone slip?)"
+UNREADABLE_RESET = "reset time given but unreadable"
+
+
+def _unusable(source, observed, obs_dt, m):
+    """Why the contract would reject a document for this one reading, or None."""
+    if m["resets_at"] is BAD_RESET:
+        return UNREADABLE_RESET
+    if m["resets_at"] is not None:
+        resets = contract.parse_time(m["resets_at"])
+        if resets <= obs_dt:
+            return PAST_RESET
+        window = contract.fixed_window(m["id"]) or m["window_minutes"]
+        if window is not None and resets > obs_dt + timedelta(
+                minutes=window, seconds=contract.MAX_FUTURE_SECONDS):
+            return FAR_RESET
+    # Backstop: whatever else the contract checks per meter, checked on this meter alone.
+    try:
+        contract.validate_observation({"schema": contract.OBSERVATION, "source": source,
+                                       "observed_at": observed, "meters": [m]}, now=obs_dt)
+    except ValueError as e:
+        return "contract: " + str(e).split(": ", 1)[-1][:120]
+    return None
+
+
+def _finish(source, observed, meters, what, dropped):
+    """Drop each reading the contract would refuse, naming why; build and validate the rest."""
+    if not contract.SOURCE_ID.match(source if isinstance(source, str) else ""):
+        raise ValueError(f"source must match {contract.SOURCE_ID.pattern}")
     obs_dt = contract.parse_time(observed)
-    live = [m for m in meters
-            if m["resets_at"] is None or contract.parse_time(m["resets_at"]) > obs_dt]
+    live, reasons = [], []
+    for m in meters:
+        why = _unusable(source, observed, obs_dt, m)
+        if why is None:
+            live.append(m)
+        else:
+            reasons.append(why)
+            dropped.append(f"{m['id']}: {why}")
+    for m in live[MAX_METERS:]:
+        dropped.append(f"{m['id']}: over the {MAX_METERS}-meter limit of one observation")
+    live = live[:MAX_METERS]
     if not live:
-        raise ScrapeError(EXPIRED, f"{what}: every reading is past its reset time")
+        if reasons and all(r == PAST_RESET for r in reasons):
+            raise ScrapeError(EXPIRED, f"{what}: every reading is past its reset time")
+        raise ScrapeError(SHAPE_CHANGED, f"{what}: no usable reading ({'; '.join(sorted(set(reasons)))})")
     doc = {"schema": contract.OBSERVATION, "source": source, "observed_at": observed, "meters": live}
     # now=observed: this checks shape only; freshness is the service's call at ingest.
     return contract.validate_observation(doc, now=obs_dt)
@@ -158,8 +212,12 @@ def _meter(mid, used, window, resets):
 _CLAUDE_KEYS = ("limits", "five_hour", "seven_day")
 
 
-def claude_observation(body, observed_at, source="linux-scrape.claude"):
-    """The Claude usage JSON as a quota-observation/1. Raises ScrapeError if no meter."""
+def claude_observation(body, observed_at, source="linux-scrape.claude", dropped=None):
+    """The Claude usage JSON as a quota-observation/1. Raises ScrapeError if no meter.
+
+    dropped, when a list, gets one "id: reason" string per reading left out.
+    """
+    dropped = [] if dropped is None else dropped
     observed = _observed(observed_at)
     if not isinstance(body, dict) or not any(k in body for k in _CLAUDE_KEYS):
         raise ScrapeError(NOT_USAGE, "not the Claude usage JSON (logged out, or an error body)")
@@ -211,14 +269,17 @@ def claude_observation(body, observed_at, source="linux-scrape.claude"):
             first[slug] = (used, _iso_reset(l.get("resets_at")))
             order.append(slug)
     for slug in order:
+        mid = f"anthropic.seven_day.model.{slug}"
         if len(spellings[slug]) == 1:
             used, resets = first[slug]
-            meters.append(_meter(f"anthropic.seven_day.model.{slug}", used, 10080, resets))
+            meters.append(_meter(mid, used, 10080, resets))
+        else:
+            dropped.append(f"{mid}: model name given under {len(spellings[slug])} spellings")
 
     if not meters:
         raise ScrapeError(SHAPE_CHANGED, "Claude usage JSON has no readable percent "
                                          "(five_hour, seven_day, limits[])")
-    return _finish(source, observed, meters, "Claude usage JSON")
+    return _finish(source, observed, meters, "Claude usage JSON", dropped)
 
 
 # ---------------------------------------------------------------- Codex
@@ -227,8 +288,12 @@ _CODEX_WINDOWS = ("primary_window", "secondary_window")
 _CODEX_IDS = {604800: "openai", 18000: "openai.secondary"}
 
 
-def codex_observation(body, observed_at, source="linux-scrape.codex"):
-    """The Codex wham/usage JSON (or its rate_limit object) as a quota-observation/1."""
+def codex_observation(body, observed_at, source="linux-scrape.codex", dropped=None):
+    """The Codex wham/usage JSON (or its rate_limit object) as a quota-observation/1.
+
+    dropped, when a list, gets one "id or field: reason" string per reading left out.
+    """
+    dropped = [] if dropped is None else dropped
     observed = _observed(observed_at)
     if not isinstance(body, dict):
         raise ScrapeError(NOT_USAGE, "not the Codex usage JSON")
@@ -250,7 +315,14 @@ def codex_observation(body, observed_at, source="linux-scrape.codex"):
         seconds = _integral(w.get("limit_window_seconds"))
         mid = _CODEX_IDS.get(seconds)
         used = _pct(w.get("used_percent"))
-        if mid is None or used is None or mid in seen:
+        if mid is None:
+            dropped.append(f"{key}: window length is not 604800 s or 18000 s")
+            continue
+        if used is None:
+            dropped.append(f"{mid}: used_percent unreadable")
+            continue
+        if mid in seen:
+            dropped.append(f"{key}: a second {seconds} s window; the first is kept")
             continue
         seen.add(mid)
         meters.append(_meter(mid, used, seconds // 60, _unix_reset(w.get("reset_at"))))
@@ -258,7 +330,7 @@ def codex_observation(body, observed_at, source="linux-scrape.codex"):
     if not meters:
         raise ScrapeError(SHAPE_CHANGED, "Codex usage JSON has no window of a known length "
                                          "(604800 s or 18000 s) with a readable percent")
-    return _finish(source, observed, meters, "Codex usage JSON")
+    return _finish(source, observed, meters, "Codex usage JSON", dropped)
 
 
 PARSERS = {"claude": claude_observation, "codex": codex_observation}
@@ -285,7 +357,48 @@ def _run(argv, data):
         raise ScrapeError(DELIVERY_FAILED, f"{argv[0]} not found on PATH")
     except subprocess.TimeoutExpired:
         raise ScrapeError(DELIVERY_FAILED, f"{' '.join(argv)} timed out")
-    return p.returncode, p.stderr
+    return p.returncode, p.stdout, p.stderr
+
+
+# What the service did with an observation (spec: "How the scraper learns the outcome").
+PRINTED = "printed"    # --deliver stdout: nothing was stored
+STORED = "stored"      # at least one meter accepted
+IGNORED = "ignored"    # every meter already had a reading at least as new: success
+REJECTED = "rejected"  # permanent: do not retry the same document
+BUSY = "busy"          # the store was locked: retry later
+
+
+class Delivery:
+    """The outcome of deliver(): one of the constants above, the ids, and the service's reason."""
+
+    def __init__(self, outcome, accepted=(), ignored=(), reason=None):
+        self.outcome, self.accepted, self.ignored, self.reason = outcome, list(accepted), list(ignored), reason
+
+    def __repr__(self):
+        return f"Delivery({self.outcome!r}, accepted={self.accepted}, ignored={self.ignored}, reason={self.reason!r})"
+
+
+def _one_line(raw, limit=200):
+    text = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else (raw or "")
+    return " ".join(text.split())[:limit]
+
+
+def _accepted(raw, where):
+    """The service's success reply {"accepted": [ids], "ignored": [ids]} as a Delivery."""
+    try:
+        reply = json.loads(raw)
+    except ValueError:
+        reply = None
+    ok = isinstance(reply, dict) and all(
+        isinstance(reply.get(k), list) and all(isinstance(i, str) for i in reply[k])
+        for k in ("accepted", "ignored"))
+    if not ok:
+        raise ScrapeError(DELIVERY_FAILED, f"{where}: success without an accepted/ignored reply")
+    return Delivery(STORED if reply["accepted"] else IGNORED, reply["accepted"], reply["ignored"])
+
+
+# token-usage reports a held store lock as "token-usage: another scan holds the lock".
+_LOCK_MESSAGE = re.compile(r"\block\b", re.IGNORECASE)
 
 
 class _UnixHTTPConnection(http.client.HTTPConnection):
@@ -310,14 +423,23 @@ def _post_unix(path, data, timeout=30):
         conn.request("POST", "/v1/observations", body=data,
                      headers={"Content-Type": "application/json"})
         resp = conn.getresponse()
-        text = resp.read(4096)
-    except OSError as e:
+        text = resp.read(65536)
+    except (OSError, http.client.HTTPException) as e:
         raise ScrapeError(DELIVERY_FAILED, f"cannot POST to {path}: {e}")
     finally:
         conn.close()
-    if not 200 <= resp.status < 300:
-        raise ScrapeError(DELIVERY_FAILED, f"service answered {resp.status}: "
-                                           f"{text.decode('utf-8', 'replace').strip()[:200]}")
+    if resp.status == 200:
+        return _accepted(text, f"POST {path}")
+    try:
+        reason = json.loads(text).get("error")
+    except (ValueError, AttributeError):
+        reason = None
+    reason = _one_line(reason if isinstance(reason, str) else text) or f"HTTP {resp.status}"
+    if resp.status in (400, 413):
+        return Delivery(REJECTED, reason=reason)
+    if resp.status == 503:
+        return Delivery(BUSY, reason=reason)
+    raise ScrapeError(DELIVERY_FAILED, f"service answered {resp.status}: {reason}")
 
 
 def serialize(observation):
@@ -327,22 +449,33 @@ def serialize(observation):
 def deliver(observation, target, runner=None, out=None):
     """Hand one observation to `target` ("stdout", "cmd", "unix:PATH", or a parse_target pair).
 
-    runner(argv, data_bytes) -> (returncode, stderr_bytes) replaces the subprocess for
-    "cmd"; out replaces sys.stdout for "stdout". Raises ScrapeError on failure.
+    Returns a Delivery whose outcome is PRINTED, STORED, IGNORED, REJECTED or BUSY.
+    Raises ScrapeError(DELIVERY_FAILED) when the service cannot be reached or its
+    answer is outside the spec. runner(argv, data_bytes) -> (returncode, stdout_bytes,
+    stderr_bytes) replaces the subprocess for "cmd"; out replaces sys.stdout.
+
+    cmd: exit 0 with {"accepted", "ignored"} on stdout is STORED or IGNORED; exit 1
+    is BUSY when stderr names the store lock, else REJECTED with stderr as the
+    reason; any other exit is DELIVERY_FAILED. unix: 200 as for exit 0; 400 and
+    413 REJECTED; 503 BUSY; anything else DELIVERY_FAILED.
     """
     kind, path = parse_target(target) if isinstance(target, str) else target
     text = serialize(observation)
     if kind == "stdout":
         (out or sys.stdout).write(text)
-    elif kind == "cmd":
-        code, err = (runner or _run)(OBSERVE_ARGV, text.encode())
-        if code != 0:
-            detail = (err or b"").decode("utf-8", "replace").strip()[:200]
-            raise ScrapeError(DELIVERY_FAILED, f"{' '.join(OBSERVE_ARGV)} exited {code}: {detail}")
-    elif kind == "unix":
-        _post_unix(path, text.encode())
-    else:
-        raise ValueError(f"unknown target {kind!r}")
+        return Delivery(PRINTED)
+    if kind == "cmd":
+        code, stdout, err = (runner or _run)(OBSERVE_ARGV, text.encode())
+        where = " ".join(OBSERVE_ARGV)
+        if code == 0:
+            return _accepted(stdout, where)
+        reason = _one_line(err) or f"exit {code}"
+        if code == 1:
+            return Delivery(BUSY if _LOCK_MESSAGE.search(reason) else REJECTED, reason=reason)
+        raise ScrapeError(DELIVERY_FAILED, f"{where} exited {code}: {reason}")
+    if kind == "unix":
+        return _post_unix(path, text.encode())
+    raise ValueError(f"unknown target {kind!r}")
 
 
 # ---------------------------------------------------------------- fetch: pure parts
@@ -615,9 +748,26 @@ def _out(args):
     return getattr(args, "out", None) or sys.stdout
 
 
+# `scrape run` / `scrape parse` exit codes. 4 (ignored) is a success: a timer unit
+# should list it in SuccessExitStatus=.
+EXIT = {PRINTED: 0, STORED: 0, IGNORED: 4, REJECTED: 5, BUSY: 6}
+EXIT_FAILED, EXIT_USAGE, EXIT_LOGGED_OUT, EXIT_DELIVERY = 1, 2, 3, 7
+
+
 def _fail(e):
     print(f"quotawatch scrape: {e.reason}: {e.message}", file=sys.stderr)
-    return 3 if e.reason == LOGGED_OUT else 1
+    return {LOGGED_OUT: EXIT_LOGGED_OUT, DELIVERY_FAILED: EXIT_DELIVERY}.get(e.reason, EXIT_FAILED)
+
+
+def _report(dropped, result):
+    for d in dropped:
+        print(f"quotawatch scrape: dropped {d}", file=sys.stderr)
+    if result.outcome in (REJECTED, BUSY):
+        print(f"quotawatch scrape: {result.outcome}: {result.reason}", file=sys.stderr)
+    elif result.outcome == IGNORED:
+        print("quotawatch scrape: ignored: the service already has readings at least as new",
+              file=sys.stderr)
+    return EXIT[result.outcome]
 
 
 def _cmd_parse(args):
@@ -629,14 +779,14 @@ def _cmd_parse(args):
             with open(args.file, encoding="utf-8") as f:
                 raw = f.read()
         observed = args.observed_at or datetime.now(timezone.utc)
-        obs = PARSERS[args.service](decode_body(raw), observed)
-        deliver(obs, "stdout", out=_out(args))
+        dropped = []
+        obs = PARSERS[args.service](decode_body(raw), observed, dropped=dropped)
+        return _report(dropped, deliver(obs, "stdout", out=_out(args)))
     except ScrapeError as e:
         return _fail(e)
     except (OSError, ValueError) as e:
         print(f"quotawatch scrape: {e}", file=sys.stderr)
-        return 2
-    return 0
+        return EXIT_USAGE
 
 
 def _cmd_login(args):
@@ -650,10 +800,11 @@ def _cmd_login(args):
 def _cmd_run(args):
     try:
         body, observed = _default_fetcher().fetch(args.service)
-        deliver(PARSERS[args.service](body, observed), args.deliver, out=_out(args))
+        dropped = []
+        obs = PARSERS[args.service](body, observed, dropped=dropped)
+        return _report(dropped, deliver(obs, args.deliver, out=_out(args)))
     except ScrapeError as e:
         return _fail(e)
-    return 0
 
 
 def _time_arg(value):

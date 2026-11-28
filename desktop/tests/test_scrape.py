@@ -46,8 +46,19 @@ def claude(body):
     return scrape.claude_observation(body, NOW)
 
 
-def codex(body):
-    return scrape.codex_observation(body, NOW)
+def codex(body, dropped=None):
+    return scrape.codex_observation(body, NOW, dropped=dropped)
+
+
+# The recorded Codex body is sanitized: reset_at 1800000000 with reset_after_seconds
+# 500000, so the moment it describes is reset_at - reset_after_seconds.
+CODEX_SEEN_S = "2027-01-09T13:06:40Z"
+CODEX_SEEN = datetime(2027, 1, 9, 13, 6, 40, tzinfo=timezone.utc)
+NOW_TS = int(NOW.timestamp())
+
+
+def codex_rec(body):
+    return scrape.codex_observation(body, CODEX_SEEN)
 
 
 def by_id(obs):
@@ -55,10 +66,14 @@ def by_id(obs):
 
 
 def valid(obs):
-    return contract.validate_observation(obs, now=NOW)
+    """The contract's verdict, at the observation's own time (freshness is the service's)."""
+    return contract.validate_observation(obs, now=contract.parse_time(obs["observed_at"]))
 
 
-def win(seconds, used, reset_at=1800000000):
+def win(seconds, used, reset_at="half"):
+    """A Codex window; by default it resets half a window after NOW."""
+    if reset_at == "half":
+        reset_at = NOW_TS + (seconds // 2 if isinstance(seconds, int) and seconds > 0 else 3600)
     return {"used_percent": used, "limit_window_seconds": seconds,
             "reset_after_seconds": 1000, "reset_at": reset_at}
 
@@ -138,7 +153,7 @@ class ClaudeMapping(unittest.TestCase):
 
     def test_every_observation_names_its_scraper(self):
         self.assertEqual(claude(CLAUDE)["source"], "linux-scrape.claude")
-        self.assertEqual(codex(CODEX)["source"], "linux-scrape.codex")
+        self.assertEqual(codex_rec(CODEX)["source"], "linux-scrape.codex")
         for bad in ("", "Bad Source", "x" * 65):
             with self.assertRaises(ValueError):
                 scrape.claude_observation(CLAUDE, NOW, source=bad)
@@ -215,10 +230,61 @@ class ClaudeMapping(unittest.TestCase):
                             ("2026-11-14T16:00:00.123456+00:00", "2026-11-14T16:00:00Z"),
                             ("2026-11-14T11:00:00-05:00", "2026-11-14T16:00:00Z"),
                             ("2026-11-14T16:00:00Z", "2026-11-14T16:00:00Z"),
-                            ("2026-11-14T16:00:00", None),  # no zone: not a time we can state
-                            ("Saturday 11 AM", None), (1800000000, None), (None, None)):
+                            (None, None)):
             m = by_id(valid(claude({"seven_day": {"utilization": 5, "resets_at": given}})))
             self.assertEqual(m["anthropic.seven_day"]["resets_at"], want, given)
+        m = by_id(valid(claude({"seven_day": {"utilization": 5}})))
+        self.assertIsNone(m["anthropic.seven_day"]["resets_at"])  # absent: null, not a drop
+
+    def test_unreadable_reset_drops_that_reading_only(self):
+        # A reset that is given but cannot be read (no zone, prose, a number) drops its reading.
+        for given in ("2026-11-14T16:00:00", "Saturday 11 AM", 1800000000, True, ""):
+            body = {"five_hour": {"utilization": 9, "resets_at": "2026-11-12T17:00:00Z"},
+                    "seven_day": {"utilization": 5, "resets_at": given}}
+            dropped = []
+            obs = valid(scrape.claude_observation(body, NOW, dropped=dropped))
+            self.assertEqual(list(by_id(obs)), ["anthropic.five_hour"], given)
+            self.assertEqual(dropped, ["anthropic.seven_day: " + scrape.UNREADABLE_RESET])
+            del body["five_hour"]
+            with self.assertRaises(ScrapeError) as cm:
+                claude(body)
+            self.assertEqual(cm.exception.reason, scrape.SHAPE_CHANGED)
+
+    def test_reset_more_than_one_window_out_is_dropped_the_rest_still_go(self):
+        five = lambda minutes: (NOW + timedelta(minutes=minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        body = {"limits": [limit("session", 40, resets=five(300 + 6)),            # 5 h + 6 min
+                           limit("weekly_all", 60, resets=five(10080 + 6)),       # 7 d + 6 min
+                           limit("weekly_scoped", 66, name="Fable", resets=five(10080 + 6)),
+                           limit("weekly_scoped", 12, name="Opus", resets=five(10080 + 5))],  # edge: kept
+                "five_hour": None, "seven_day": None}
+        dropped = []
+        obs = valid(scrape.claude_observation(body, NOW, dropped=dropped))
+        self.assertEqual(list(by_id(obs)), ["anthropic.seven_day.model.opus"])
+        self.assertEqual(dropped, [f"{i}: {scrape.FAR_RESET}" for i in (
+            "anthropic.five_hour", "anthropic.seven_day", "anthropic.seven_day.model.fable")])
+        # Nothing left: shape_changed, not expired.
+        body["limits"].pop()
+        with self.assertRaises(ScrapeError) as cm:
+            claude(body)
+        self.assertEqual(cm.exception.reason, scrape.SHAPE_CHANGED)
+        self.assertIn("more than one window", cm.exception.message)
+
+    def test_a_document_never_exceeds_the_contracts_meter_limit(self):
+        body = {"seven_day": {"utilization": 1},
+                "limits": [limit("weekly_scoped", i, name=f"Model {i}") for i in range(40)]}
+        dropped = []
+        obs = valid(scrape.claude_observation(body, NOW, dropped=dropped))
+        self.assertEqual(len(obs["meters"]), 32)
+        self.assertEqual(obs["meters"][0]["id"], "anthropic.seven_day")  # aggregates first
+        self.assertEqual(len(dropped), 9)
+        self.assertTrue(all("32-meter limit" in d for d in dropped))
+
+    def test_ambiguous_model_name_is_named_in_dropped(self):
+        dropped = []
+        scrape.claude_observation({"seven_day": {"utilization": 1}, "limits": [
+            limit("weekly_scoped", 10, name="Opus 4.5"), limit("weekly_scoped", 20, name="Opus-4.5")]},
+            NOW, dropped=dropped)
+        self.assertEqual(dropped, ["anthropic.seven_day.model.opus_4_5: model name given under 2 spellings"])
 
     def test_reading_past_its_reset_is_dropped(self):
         body = {"five_hour": {"utilization": 90, "resets_at": "2026-11-12T14:59:59Z"},
@@ -258,26 +324,33 @@ class ClaudeMapping(unittest.TestCase):
 class CodexRecordedBody(unittest.TestCase):
     def test_weekly_value(self):
         # CodexParseUsageTest: "codex json alone yields weekly" (15), no 5h today.
-        obs = valid(codex(CODEX))
+        obs = valid(codex_rec(CODEX))
         self.assertEqual(obs["source"], "linux-scrape.codex")
         self.assertEqual(obs["meters"], [{"id": "openai", "used_percent": 15, "window_minutes": 10080,
                                           "resets_at": "2027-01-15T08:00:00Z"}])
 
     def test_full_body_with_rate_limit_is_read_the_same(self):
         body = {"plan_type": "pro", "email": "x@y", "rate_limit": CODEX}
-        self.assertEqual(codex(body)["meters"], codex(CODEX)["meters"])
+        self.assertEqual(codex_rec(body)["meters"], codex_rec(CODEX)["meters"])
+
+    def test_the_sanitized_reset_is_too_far_from_the_capture_date(self):
+        # Seen on 2026-11-12 (the capture), 1800000000 is 64 days out: dropped, not sent.
+        with self.assertRaises(ScrapeError) as cm:
+            codex(CODEX)
+        self.assertEqual(cm.exception.reason, scrape.SHAPE_CHANGED)
 
 
 class CodexMapping(unittest.TestCase):
     def test_five_hour_window_is_named_by_length(self):
         # CodexParseUsageTest: secondary 18000 s -> 5h (40), weekly stays 15.
-        rl = dict(CODEX, secondary_window=win(18000, 40))
-        m = by_id(valid(codex(rl)))
+        rl = dict(CODEX, secondary_window=win(18000, 40, reset_at=int(CODEX_SEEN.timestamp()) + 3600))
+        m = by_id(valid(codex_rec(rl)))
         self.assertEqual(m["openai.secondary"]["used_percent"], 40)
         self.assertEqual(m["openai.secondary"]["window_minutes"], 300)
         self.assertEqual(m["openai"]["used_percent"], 15)
 
     def test_mapping_is_by_length_not_position(self):
+        # A 5-hour primary with a weekly secondary: openai.secondary and openai respectively.
         m = by_id(valid(codex({"primary_window": win(18000, 40), "secondary_window": win(604800, 70)})))
         self.assertEqual((m["openai"]["used_percent"], m["openai"]["window_minutes"]), (70, 10080))
         self.assertEqual((m["openai.secondary"]["used_percent"], m["openai.secondary"]["window_minutes"]), (40, 300))
@@ -316,14 +389,49 @@ class CodexMapping(unittest.TestCase):
         self.assertEqual([(x["id"], x["used_percent"]) for x in m], [("openai", 20)])
 
     def test_reset_tolerance(self):
-        for given, want in ((1800000000, "2027-01-15T08:00:00Z"), (1800000000.9, "2027-01-15T08:00:00Z"),
-                            (None, None), ("1800000000", None), (True, None), (0, None), (-5, None),
-                            (1e300, None), (float("nan"), None)):
+        for given, want in ((NOW_TS + 86400, "2026-11-13T15:00:00Z"),
+                            (NOW_TS + 86400.9, "2026-11-13T15:00:00Z"), (None, None)):
             obs = valid(codex({"primary_window": win(604800, 5, reset_at=given)}))
             self.assertEqual(obs["meters"][0]["resets_at"], want, given)
         w = win(604800, 5)
         del w["reset_at"]
         self.assertIsNone(codex({"primary_window": w})["meters"][0]["resets_at"])
+        for bad in ("1800000000", True, 0, -5, 1e300, float("nan")):
+            with self.assertRaises(ScrapeError, msg=repr(bad)) as cm:
+                codex({"primary_window": win(604800, 5, reset_at=bad)})
+            self.assertEqual(cm.exception.reason, scrape.SHAPE_CHANGED)
+
+    def test_reset_more_than_one_window_out_is_dropped_the_rest_still_go(self):
+        dropped = []
+        obs = valid(codex({"primary_window": win(604800, 5, reset_at=NOW_TS + 604800 + 360),
+                           "secondary_window": win(18000, 40)}, dropped=dropped))
+        self.assertEqual(list(by_id(obs)), ["openai.secondary"])
+        self.assertEqual(dropped, ["openai: " + scrape.FAR_RESET])
+        dropped = []
+        obs = valid(codex({"primary_window": win(18000, 40, reset_at=NOW_TS + 18000 + 360),
+                           "secondary_window": win(604800, 5)}, dropped=dropped))
+        self.assertEqual(list(by_id(obs)), ["openai"])
+        self.assertEqual(dropped, ["openai.secondary: " + scrape.FAR_RESET])
+        # One window + 5 minutes exactly is still inside the bound.
+        self.assertEqual(len(codex({"primary_window": win(604800, 5, reset_at=NOW_TS + 604800 + 300)})["meters"]), 1)
+
+    def test_milliseconds_for_seconds_reset_is_dropped(self):
+        dropped = []
+        obs = valid(codex({"primary_window": win(604800, 5, reset_at=(NOW_TS + 86400) * 1000),
+                           "secondary_window": win(18000, 40)}, dropped=dropped))
+        self.assertEqual(list(by_id(obs)), ["openai.secondary"])
+        self.assertEqual(len(dropped), 1)
+        self.assertTrue(dropped[0].startswith("openai: "))
+        with self.assertRaises(ScrapeError) as cm:
+            codex({"primary_window": win(604800, 5, reset_at=(NOW_TS + 86400) * 1000)})
+        self.assertEqual(cm.exception.reason, scrape.SHAPE_CHANGED)
+
+    def test_unfit_windows_are_named_in_dropped(self):
+        dropped = []
+        with self.assertRaises(ScrapeError):
+            codex({"primary_window": win(86400, 5), "secondary_window": win(18000, 400)}, dropped=dropped)
+        self.assertEqual(dropped, ["primary_window: window length is not 604800 s or 18000 s",
+                                   "openai.secondary: used_percent unreadable"])
 
     def test_past_reset_is_dropped(self):
         past = int(NOW.timestamp()) - 60
@@ -371,9 +479,12 @@ class Privacy(unittest.TestCase):
             "organization_uuid": "MARKER-org-uuid", "email": "marker@example.invalid",
             "plan": "MARKER-Max", "account": {"email_address": "MARKER@x"},
         }
-        obs = valid(claude(body))
-        self.assertEqual(len(obs["meters"]), 3)
+        dropped = []
+        obs = valid(scrape.claude_observation(body, NOW, dropped=dropped))
+        # five_hour's reset is a marker string: unreadable, so that reading is dropped.
+        self.assertEqual(sorted(by_id(obs)), ["anthropic.seven_day", "anthropic.seven_day.model.fable"])
         self.assert_no_marker(obs)
+        self.assertNotIn("MARKER", " ".join(dropped).upper())
         self.assertNotIn("example.invalid", scrape.serialize(obs))
         self.assertNotIn("12.5", scrape.serialize(obs))
         # Only the contract's keys, at every level.
@@ -389,8 +500,10 @@ class Privacy(unittest.TestCase):
                                "secondary_window": {"used_percent": "MARKER-pct",
                                                     "limit_window_seconds": 18000},
                                "MARKER-key": {"limit_window_seconds": 18000, "used_percent": 1}}}
-        obs = valid(codex(body))
+        dropped = []
+        obs = valid(codex(body, dropped=dropped))
         self.assertEqual(len(obs["meters"]), 1)
+        self.assertNotIn("MARKER", " ".join(dropped).upper())
         self.assert_no_marker(obs)
         for m in obs["meters"]:
             self.assertEqual(set(m), {"id", "used_percent", "window_minutes", "resets_at"})
@@ -431,7 +544,7 @@ class Deliver(unittest.TestCase):
 
     def test_stdout(self):
         out = io.StringIO()
-        scrape.deliver(self.obs, "stdout", out=out)
+        self.assertEqual(scrape.deliver(self.obs, "stdout", out=out).outcome, scrape.PRINTED)
         self.assertEqual(json.loads(out.getvalue()), self.obs)
         self.assertTrue(out.getvalue().endswith("\n"))
 
@@ -440,17 +553,36 @@ class Deliver(unittest.TestCase):
 
         def runner(argv, data):
             calls.append((argv, data))
-            return 0, b""
+            return 0, b'{"accepted": ["anthropic.seven_day"], "ignored": ["anthropic.seven_day.model.fable"]}', b""
 
-        scrape.deliver(self.obs, "cmd", runner=runner)
+        r = scrape.deliver(self.obs, "cmd", runner=runner)
         self.assertEqual(calls[0][0], ("token-usage", "observe"))
         self.assertEqual(json.loads(calls[0][1]), self.obs)
+        self.assertEqual((r.outcome, r.accepted, r.ignored),
+                         (scrape.STORED, ["anthropic.seven_day"], ["anthropic.seven_day.model.fable"]))
 
-    def test_cmd_failure_is_a_delivery_error(self):
-        with self.assertRaises(ScrapeError) as cm:
-            scrape.deliver(self.obs, "cmd", runner=lambda a, d: (2, b"rejected: resets_at\n"))
-        self.assertEqual(cm.exception.reason, scrape.DELIVERY_FAILED)
-        self.assertIn("rejected: resets_at", cm.exception.message)
+    def cmd(self, code, out=b"", err=b""):
+        return scrape.deliver(self.obs, "cmd", runner=lambda a, d: (code, out, err))
+
+    def test_cmd_outcomes(self):
+        r = self.cmd(0, b'{"accepted": [], "ignored": ["anthropic.seven_day"]}')
+        self.assertEqual((r.outcome, r.accepted, r.ignored), (scrape.IGNORED, [], ["anthropic.seven_day"]))
+        r = self.cmd(1, err=b"token-usage: $.meters[0].resets_at: not after the observation\n")
+        self.assertEqual((r.outcome, r.reason),
+                         (scrape.REJECTED, "token-usage: $.meters[0].resets_at: not after the observation"))
+        r = self.cmd(1, err=b"token-usage: another scan holds the lock\n")
+        self.assertEqual(r.outcome, scrape.BUSY)
+        self.assertIn("holds the lock", r.reason)
+        # "block" or "clock" in a rejection reason is not the store lock.
+        self.assertEqual(self.cmd(1, err=b"observed_at: clock ahead; blocked").outcome, scrape.REJECTED)
+        self.assertEqual(self.cmd(1).reason, "exit 1")
+
+    def test_cmd_outside_the_spec_is_a_delivery_error(self):
+        for code, out in ((2, b""), (-9, b""), (0, b""), (0, b"stored"), (0, b'{"accepted": "x", "ignored": []}'),
+                          (0, b'{"accepted": []}')):
+            with self.assertRaises(ScrapeError, msg=(code, out)) as cm:
+                self.cmd(code, out, b"usage: token-usage ...")
+            self.assertEqual(cm.exception.reason, scrape.DELIVERY_FAILED)
 
     def test_cmd_default_runner_missing_binary(self):
         with mock.patch.object(scrape, "OBSERVE_ARGV", ("quotawatch-no-such-binary-xyz", "observe")):
@@ -462,8 +594,9 @@ class Deliver(unittest.TestCase):
         # A stand-in for token-usage that checks its stdin is the observation.
         with mock.patch.object(scrape, "OBSERVE_ARGV", (sys.executable, "-c",
                                "import json,sys; d=json.load(sys.stdin); "
-                               "sys.exit(0 if d['schema']=='quota-observation/1' else 5)")):
-            scrape.deliver(self.obs, "cmd")
+                               "print(json.dumps({'accepted': [m['id'] for m in d['meters']], 'ignored': []}))")):
+            r = scrape.deliver(self.obs, "cmd")
+        self.assertEqual((r.outcome, r.accepted), (scrape.STORED, [m["id"] for m in self.obs["meters"]]))
 
     def _serve(self, reply):
         tmp = tempfile.mkdtemp()
@@ -478,20 +611,34 @@ class Deliver(unittest.TestCase):
         return path, srv
 
     def test_unix_socket_post(self):
-        path, srv = self._serve((200, b'{"ok":true}'))
-        scrape.deliver(self.obs, f"unix:{path}")
+        path, srv = self._serve((200, b'{"accepted": ["anthropic.seven_day"], "ignored": []}'))
+        r = scrape.deliver(self.obs, f"unix:{path}")
         (req_path, ctype, data), = srv.got
         self.assertEqual(req_path, "/v1/observations")
         self.assertEqual(ctype, "application/json")
         self.assertEqual(json.loads(data), self.obs)
+        self.assertEqual((r.outcome, r.accepted), (scrape.STORED, ["anthropic.seven_day"]))
 
-    def test_unix_socket_rejection(self):
-        path, _ = self._serve((400, b"$.meters[0].resets_at: not after observed_at"))
-        with self.assertRaises(ScrapeError) as cm:
-            scrape.deliver(self.obs, f"unix:{path}")
-        self.assertEqual(cm.exception.reason, scrape.DELIVERY_FAILED)
-        self.assertIn("400", cm.exception.message)
-        self.assertIn("not after", cm.exception.message)
+    def test_unix_socket_outcomes(self):
+        for reply, outcome, reason in (
+                ((200, b'{"accepted": [], "ignored": ["anthropic.seven_day"]}'), scrape.IGNORED, None),
+                ((400, b'{"error": "$.meters[0].resets_at: not after the observation"}'), scrape.REJECTED,
+                 "$.meters[0].resets_at: not after the observation"),
+                ((413, b'{"error": "body over 65536 bytes"}'), scrape.REJECTED, "body over 65536 bytes"),
+                ((400, b"not json"), scrape.REJECTED, "not json"),
+                ((503, b'{"error": "token-usage: another scan holds the lock"}'), scrape.BUSY,
+                 "token-usage: another scan holds the lock"),
+                ((503, b""), scrape.BUSY, "HTTP 503")):
+            path, _ = self._serve(reply)
+            r = scrape.deliver(self.obs, f"unix:{path}")
+            self.assertEqual((r.outcome, r.reason), (outcome, reason), reply)
+
+    def test_unix_socket_outside_the_spec(self):
+        for reply in ((500, b'{"error": "boom"}'), (404, b""), (200, b"ok"), (204, b"")):
+            path, _ = self._serve(reply)
+            with self.assertRaises(ScrapeError, msg=reply) as cm:
+                scrape.deliver(self.obs, f"unix:{path}")
+            self.assertEqual(cm.exception.reason, scrape.DELIVERY_FAILED)
 
     def test_unix_socket_missing(self):
         with self.assertRaises(ScrapeError) as cm:
@@ -854,8 +1001,16 @@ class CommandLine(unittest.TestCase):
         code, out, _ = self.run_main(["parse", "claude", f, "--observed-at", NOW_S])
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(out), claude(CLAUDE))
-        code, out, _ = self.run_main(["parse", "codex", "--observed-at", NOW_S], stdin=json.dumps(CODEX))
-        self.assertEqual((code, json.loads(out)), (0, codex(CODEX)))
+        code, out, _ = self.run_main(["parse", "codex", "--observed-at", CODEX_SEEN_S], stdin=json.dumps(CODEX))
+        self.assertEqual((code, json.loads(out)), (0, codex_rec(CODEX)))
+
+    def test_parse_reports_drops_on_stderr(self):
+        body = {"primary_window": win(604800, 5, reset_at=(NOW_TS + 86400) * 1000),
+                "secondary_window": win(18000, 40)}
+        code, out, err = self.run_main(["parse", "codex", "--observed-at", NOW_S], stdin=json.dumps(body))
+        self.assertEqual(code, 0)
+        self.assertEqual([m["id"] for m in json.loads(out)["meters"]], ["openai.secondary"])
+        self.assertIn("dropped openai: ", err)
 
     def test_parse_errors(self):
         f = str(ANDROID_FIXTURES / "claude_usage_api_body_2026-11-12.json")
@@ -871,15 +1026,16 @@ class CommandLine(unittest.TestCase):
     def test_module_entry_point(self):
         f = str(ANDROID_FIXTURES / "codex_wham_usage_rate_limit_2026-11-12.json")
         p = subprocess.run([sys.executable, "-m", "quotawatch.scrape", "parse", "codex", f,
-                            "--observed-at", NOW_S], capture_output=True, text=True, cwd=DESKTOP, timeout=60)
+                            "--observed-at", CODEX_SEEN_S], capture_output=True, text=True, cwd=DESKTOP, timeout=60)
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(json.loads(p.stdout), codex(CODEX))
+        self.assertEqual(json.loads(p.stdout), codex_rec(CODEX))
 
     def test_run_and_login_with_a_fake_fetcher(self):
         fake = FakeFetcher(result=(CLAUDE, NOW))
         calls = []
         with mock.patch.object(scrape, "_default_fetcher", return_value=fake), \
-                mock.patch.object(scrape, "_run", lambda a, d: (calls.append(d), (0, b""))[1]):
+                mock.patch.object(scrape, "_run", lambda a, d: (
+                    calls.append(d), (0, b'{"accepted": ["anthropic.seven_day"], "ignored": []}', b""))[1]):
             code, out, _ = self.run_main(["run", "claude"])
             self.assertEqual((code, json.loads(out)), (0, claude(CLAUDE)))
             code, out, _ = self.run_main(["run", "claude", "--deliver", "cmd"])
@@ -887,6 +1043,21 @@ class CommandLine(unittest.TestCase):
             self.assertEqual(json.loads(calls[0]), claude(CLAUDE))
             self.assertEqual(self.run_main(["login", "codex"])[0], 0)
         self.assertEqual(fake.calls, [("fetch", "claude"), ("fetch", "claude"), ("login", "codex")])
+
+    def test_run_exit_codes_per_outcome(self):
+        fake = FakeFetcher(result=(CLAUDE, NOW))
+        cases = ((0, b'{"accepted": ["anthropic.seven_day"], "ignored": []}', b"", 0, ""),
+                 (0, b'{"accepted": [], "ignored": ["anthropic.seven_day"]}', b"", 4, "ignored"),
+                 (1, b"", b"token-usage: $.meters[0]: bad", 5, "rejected: token-usage: $.meters[0]: bad"),
+                 (1, b"", b"token-usage: another scan holds the lock", 6, "busy: token-usage: another scan"),
+                 (2, b"", b"usage: token-usage", 7, "delivery_failed"))
+        for rc, so, se, want, says in cases:
+            with mock.patch.object(scrape, "_default_fetcher", return_value=fake), \
+                    mock.patch.object(scrape, "_run", lambda a, d, r=(rc, so, se): r):
+                code, out, err = self.run_main(["run", "claude", "--deliver", "cmd"])
+            self.assertEqual((code, out), (want, ""), (rc, se))
+            self.assertIn(says, err)
+        self.assertEqual(scrape.EXIT, {"printed": 0, "stored": 0, "ignored": 4, "rejected": 5, "busy": 6})
 
     def test_run_logged_out_exit_code(self):
         fake = FakeFetcher(error=ScrapeError(scrape.LOGGED_OUT, "redirected to a sign-in page"))
@@ -906,12 +1077,12 @@ class CommandLine(unittest.TestCase):
         # cli.py sets args.stdin (binary), args.out (text) and args.runner before dispatch.
         parser = argparse.ArgumentParser(prog="quotawatch")
         scrape.register(parser.add_subparsers(dest="command"))
-        args = parser.parse_args(["scrape", "parse", "codex", "--observed-at", NOW_S])
+        args = parser.parse_args(["scrape", "parse", "codex", "--observed-at", CODEX_SEEN_S])
         out = io.StringIO()
         args.stdin, args.out, args.runner = io.BytesIO(json.dumps(CODEX).encode()), out, None
         with mock.patch("sys.stdin", io.StringIO("not this")), mock.patch("sys.stdout", io.StringIO()) as so:
             self.assertEqual(args.func(args), 0)
-        self.assertEqual((json.loads(out.getvalue()), so.getvalue()), (codex(CODEX), ""))
+        self.assertEqual((json.loads(out.getvalue()), so.getvalue()), (codex_rec(CODEX), ""))
 
     def test_register_on_a_bare_parser(self):
         parser = argparse.ArgumentParser(prog="quotawatch")

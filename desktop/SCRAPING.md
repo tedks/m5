@@ -14,8 +14,42 @@ quotawatch scrape parse codex body.json --observed-at 2026-11-12T15:00:00Z   # n
 
 `SERVICE` is `claude` or `codex`. `--deliver` is `stdout` (the default), `cmd`
 (runs `token-usage observe` with the document on stdin), or `unix:PATH` (POSTs to
-`/v1/observations` on the service's socket). `run` exits 3 when the profile is
-signed out, 1 on any other failure, 0 on success.
+`/v1/observations` on the service's socket).
+
+## Outcomes and exit codes
+
+`run` (and `parse`, which only prints) exits with what happened:
+
+| exit | outcome | meaning | what a timer should do |
+|---|---|---|---|
+| 0 | stored / printed | at least one meter was accepted (or `--deliver stdout`) | nothing |
+| 4 | ignored | the service already had a reading at least as new for every meter: **a success** | nothing; list 4 in `SuccessExitStatus=` |
+| 5 | rejected | the service refused the document (`observe` exit 1, or HTTP 400 / 413); the reason is printed | do not retry the same document; look at the reason |
+| 6 | busy | the store was locked (`observe` exit 1 naming the lock, or HTTP 503) | retry later |
+| 7 | delivery failed | the service could not be reached, or answered outside the spec | check the service is installed and running |
+| 3 | logged out | the profile is signed out (login page, or 401/403) | run `scrape login SERVICE` |
+| 2 | usage | a bad argument or an unreadable input file | fix the command |
+| 1 | scrape failed | `not_usage`, `shape_changed`, `expired`, `ambiguous`, `timeout`, `fetch_failed` | look at the reason; the page may have changed |
+
+`deliver()` returns the same outcome to Python callers, as a `Delivery` with the
+accepted and ignored ids and the service's reason.
+
+Telling `busy` from `rejected` for `token-usage observe` depends on the service's
+stderr naming the lock (`token-usage: another scan holds the lock`), because both
+exit 1. The socket transport distinguishes them by status code alone.
+
+## Readings that are dropped
+
+A reading the quota service would refuse is left out, and the rest still go out.
+That covers a percent that is not a number in 0..100, a Codex window that is
+neither 7 days nor 5 hours long, a reset time that is given but cannot be read, a
+reset that is not after the time the page was read, and a reset more than one
+window (plus 5 minutes) after it. The last is the usual sign of milliseconds read
+as seconds, or a time-zone slip. Each drop is printed to stderr as
+`quotawatch scrape: dropped <meter id or field>: <reason>`. The reasons are fixed
+text, so no account data appears in them. If nothing usable remains, the scrape
+fails with `shape_changed` (or `expired`, when every reading was simply past its
+reset) and nothing is sent.
 
 ## What is sent where
 
@@ -72,8 +106,9 @@ there is no headless mode. `parse` needs neither.
   (to a fake runner, a real subprocess and a real Unix socket), the capture and
   login decisions, and the hook script, which runs in node against a fake page
   when node is installed.
-- The service's reply to `POST /v1/observations` is assumed to be any 2xx on
-  success. That has not been checked against a running service.
+- The outcome handling follows the spec's table. It is tested against an
+  injected runner and an in-test socket server, not against a running
+  `token-usage` or `token-usage serve`.
 
 ## Terms of service
 
