@@ -70,9 +70,10 @@ coordination with the tripwire tick. A remote frontend needs no listening
 port: `ssh HOST token-usage snapshot` is the remote transport. The socket is
 mode 0600 in `$XDG_RUNTIME_DIR`; there is no TCP listener.
 
-Why not D-Bus or HTTP on localhost: D-Bus does not cross hosts and adds a
+Why not D-Bus or a TCP listener: D-Bus does not cross hosts and adds a
 binding for one method; a TCP port needs authentication that ssh and file
-permissions already provide.
+permissions already provide. The socket speaks HTTP/1.1 only because the
+standard library has a server and a client for it.
 
 ### Native readers
 
@@ -98,9 +99,11 @@ tests already use. The login window and scheduled fetch are not built; see
 
 ## Contract: `quota-snapshot/1`
 
-One JSON object. Times are ISO-8601 UTC with `Z`. A consumer must reject a
-`schema` whose name or major version it does not know, and must ignore keys
-it does not know.
+One JSON object. Times are ISO-8601 UTC with `Z` and at most six fractional
+digits. A consumer must reject any `schema` other than exactly
+`quota-snapshot/1` and must ignore keys it does not know. A producer must not
+emit keys this section does not name: `validate_snapshot(strict=True)` is the
+producer's boundary test.
 
 ```
 {
@@ -111,9 +114,9 @@ it does not know.
   "store": {"scanned": bool,             // false with --no-scan
             "age_seconds": int|null},    // since the last completed scan; see below
   "meters": [Meter],                     // sorted by id
-  "posture": Posture|null,               // token-usage posture, verbatim; null when unavailable
-  "seats": [Seat],                       // sorted by cached tokens, largest first
-  "projects": [Project],                 // same order
+  "posture": Posture|null,               // the provider-choice decision; null when unavailable
+  "seats": [Seat],                       // order is not significant
+  "projects": [Project],                 // order is not significant
   "incidents": [Incident],               // every open one, and those recovered in the last 24 h
   "errors": {"<part>": "reason"}         // parts that could not be built; the rest is still valid
 }
@@ -125,12 +128,17 @@ running scan timer reads as fresh. `null` means the store has never been
 scanned or its state cannot be read. Storing an observation is not a scan and
 does not reset it.
 
-`errors` keys name the part that failed by its top-level key, optionally
-followed by a detail: `posture`, `seats`, `incidents`, `store` (the scan
+`errors` keys name the part that failed by its top-level key (`store`,
+`meters`, `posture`, `seats`, `projects`, `incidents`), optionally followed by
+a detail: `posture`, `seats`, `incidents`, `store` (the scan
 failed; the snapshot was read from the store as it stood), `meters.anthropic`
 (a reader's source error), `meters.burn` (no calibration history),
 `seats.panes` (pane lookup failed). A part named in `errors` without a detail
 is empty or null because it failed, not because there was nothing to report.
+A reason is one line of at most 200 characters from the producer's own
+vocabulary. It never contains a path: an exception message that names a file
+is replaced, not forwarded, because a transcript path encodes a working
+directory.
 
 **Exit status.** `token-usage snapshot` exits 0 and prints a valid object
 whenever one can be built, with failed parts named in `errors`. It exits
@@ -147,16 +155,16 @@ store an observation take the lock.
 
 | key | type | meaning |
 |---|---|---|
-| `id` | string | `provider.window[.scope…]`, lower-case `[a-z0-9_]` components. Known: `anthropic.five_hour`, `anthropic.seven_day`, `anthropic.seven_day.model.<name>`, `openai`, `openai.secondary`, `google.third_party` |
+| `id` | string | `provider.window[.scope…]`: at least two lower-case `[a-z0-9_]` components, except the two Codex ids below. Known: `anthropic.five_hour`, `anthropic.seven_day`, `anthropic.seven_day.model.<name>`, `google.third_party`, and the legacy `openai` and `openai.secondary` |
 | `provider` | string | first component: `anthropic`, `openai`, `google`, `github` |
-| `label` | string | at most 15 ASCII characters, `<provider name> <window>[ <scope>]`, e.g. `Claude 5h`, `Codex wk`, `Claude wk Fable` |
-| `window_minutes` | int \| null | 300, 10080, or null when the source does not say |
-| `used_percent` | number \| null | 0–100; null when `expired` |
+| `label` | string | 1–15 printable ASCII characters with no `:`, `<provider name> <window>[ <scope>]`, e.g. `Claude 5h`, `Codex wk`, `Claude wk Fable`. The producer truncates a longer label to 15 |
+| `window_minutes` | int \| null | the id's defined window where it has one (below), else what the source reported, else null |
+| `used_percent` | number \| null | 0–100; null exactly when `expired` |
 | `resets_at` | TIME \| null | |
 | `observed_at` | TIME | when the harness or scraper saw it, never the scan time |
-| `age_seconds` | int | `generated_at − observed_at` |
-| `expired` | bool | `resets_at` has passed with no newer reading |
-| `seconds_to_reset` | int \| null | null when expired or unknown |
+| `age_seconds` | int | `generated_at − observed_at`; can be slightly negative under clock skew, never below −300 |
+| `expired` | bool | exactly `resets_at ≤ generated_at`. An expired meter carries its times and nothing else: every derived field below is null |
+| `seconds_to_reset` | int \| null | `resets_at − generated_at`; null when expired or when `resets_at` is null |
 | `allowance_pct_per_hour` | number \| null | `(100 − used) / hours to reset`: what can be spent per hour and still reach the reset |
 | `burn_pct_per_hour` | number \| null | measured rise between distinct readings of this window; null until an hour of readings exists |
 | `exhausts_before_reset` | bool \| null | from `burn_pct_per_hour`; null when unknown |
@@ -164,17 +172,56 @@ store an observation take the lock.
 
 A meter id with more than two components is **scoped**: it is narrower than
 the account-wide window named by its first two components (a per-model weekly
-limit, for example). `openai` and `openai.secondary` are the two Codex
-windows, named as the store has always named them.
+limit, for example).
+
+**Windows defined by the id.** `anthropic.five_hour` and everything scoped
+beneath it is a 300-minute window; `anthropic.seven_day` and everything scoped
+beneath it is 10080; `openai` is 10080. For these a snapshot always states
+that `window_minutes`, and `resets_at` is no more than one window after
+`observed_at`. `openai` and `openai.secondary` are the two Codex windows under
+the names the store has always used: `openai` is the weekly one, and
+`openai.secondary` is whatever other window Codex reports, so a consumer reads
+its `window_minutes` rather than assuming five hours. A reader or scraper
+assigns a Codex reading to one of the two by its window length, never by its
+position in the provider's response; a reading that fits neither is dropped
+and named in `errors`.
+
+**Derived fields are checked, and recomputed by whoever renders later.** The
+validator rejects a snapshot whose `age_seconds`, `expired` or
+`seconds_to_reset` disagree with its own timestamps. A frontend that shows a
+snapshot any time after `generated_at` recomputes those three from
+`observed_at` and `resets_at` against its own clock.
+
+**Stale.** A reading is stale when it is more than 6 hours old at the moment
+it is shown (`STALE_SECONDS`), whether or not it has expired. A stale meter is
+shown as unknown: `?` in the bar, flagged on the board, omitted from the BLE
+lines. This is also what bounds a reading with no `resets_at`, which can never
+expire.
+
+**Posture** is the service's provider-choice decision, in the shape
+`token-usage posture --json` has always had:
+
+| key | type | meaning |
+|---|---|---|
+| `provider` | `openai` \| `anthropic` \| `none` | which provider to spend next; `none` when both are gated |
+| `reason` | string | one line, no path |
+| `gated` | {openai, anthropic: bool} | at its limit now |
+| `scores` | {openai, anthropic: number \| null} | allowance rate, percent per hour; null when that provider's meter expired |
+| `used_percent` | {openai, anthropic: number \| null} | weekly meters |
+| `resets_at` | {openai, anthropic: TIME} | weekly resets |
+| `stale` | {openai, anthropic: bool} | |
+| `staleness` | {`stale`: bool, `newest_observed`: TIME, `age_seconds`: int, `expired`: {meter id: age in seconds}} | |
+
+A frontend may show `provider`, `reason` and `gated`; the rest is evidence.
 
 **Seat** — one agent session with turns in the window.
 
 | key | type | meaning |
 |---|---|---|
 | `session` | string | session id; a Claude subagent is `parent/agent` |
-| `provider`, `model` | string | |
-| `project` | string | first directory under the projects root |
-| `worktree` | string | last component of the working directory |
+| `provider`, `model` | string | no `/` in `model` |
+| `project` | string | first directory under the projects root; one path component, no `/` |
+| `worktree` | string | last component of the working directory; no `/` |
 | `pane` | string \| null | tmux pane `%N` when known (`--panes`, or an incident recorded it) |
 | `live` | bool | a turn in the last 10 minutes |
 | `first`, `last` | TIME | first and last turn in the window |
@@ -182,15 +229,18 @@ windows, named as the store has always named them.
 | `cached_per_hour`, `uncached_per_hour`, `output_per_hour` | int | tokens |
 | `avg_context` | int | tokens re-read per turn |
 | `cached_share` | number | 0–1, of this provider's cached tokens on this host in the window |
-| `incidents` | [string] | open tripwire conditions: `turns`, `cached`, `context`, `broad` |
+| `incidents` | [string] | open tripwire conditions, each at most once: `turns`, `cached`, `context`, `broad` |
 
 **Project** — seats summed by `project` and `provider`: `project`, `provider`,
 `seats`, `live_seats`, `turns_per_hour`, `cached_per_hour`,
 `uncached_per_hour`, `output_per_hour`, `cached_share`.
 
 **Incident** — `key`, `condition`, `phase` (`breach` \| `recovered`), `since`,
-`recovered` (TIME \| null; never null when `phase` is `recovered`), `session`,
-`project`, `model`, `pane`, `detail`.
+`recovered` (TIME, set exactly when `phase` is `recovered`), `session`,
+`project`, `model`, `pane` (`%N` \| null), `detail`. `detail` is the
+tripwire's numeric summary, at most 160 characters, such as `turns/h 315>300`.
+Its only `/` is a rate unit. The producer drops anything else the tripwire
+recorded there: the search root a `broad` incident names is a path.
 
 ### Derived views (frontends compute these; they are not new data)
 
@@ -198,8 +248,19 @@ windows, named as the store has always named them.
   `C 5h 42% 2h10m · X wk 71% 3d`, coloured at 75/90%, `?` for expired or
   stale, `!N` for N open incidents.
 - **BLE lines** for the M5 (`Name:used:limit:unit`, existing wire contract):
-  one line per non-expired meter, `label:round(used_percent):100:%`, at most
-  six, five-hour windows first.
+  one line per meter that is neither expired nor stale,
+  `label:round(used_percent):100:%`, five-hour windows first. Six by default,
+  which is one page of the firmware's display; the firmware keeps twelve.
+- **Several hosts.** A frontend merging snapshots keeps, per meter id, the
+  reading with the newest `observed_at`; on a tie, the higher `used_percent`.
+  A reading observed more than 300 seconds ahead of the frontend's own clock
+  is not eligible and is reported against its host, so one skewed clock cannot
+  mask every other host. `burn_pct_per_hour` and `exhausts_before_reset` are
+  measurements one host made over its own history: when the winning reading
+  has none, the frontend takes them from the freshest other reading of the
+  same window (same id and `resets_at`) and says which host they came from.
+  Seats, projects and incidents are concatenated with their host;
+  `cached_share` stays relative to its own host.
 
 ## Contract: `quota-observation/1`
 
@@ -213,16 +274,29 @@ windows, named as the store has always named them.
 }
 ```
 
-The service rejects the whole document when: the schema is unknown; an id is
-malformed or its provider unknown; a percentage is not a finite number in
-0–100; `observed_at` is more than 5 minutes in the future or more than 24
-hours old; a `resets_at` is not after `observed_at`; or a `window_minutes`
-contradicts an id that defines its own window (`anthropic.five_hour` is 300,
-`anthropic.seven_day` and its scoped meters 10080, `openai` 10080). For those
-ids null is accepted and stored as the defined value, because the service's
-provider-posture decision depends on these windows being what the id says. An accepted meter
-replaces the stored one only if its `observed_at` is newer, the rule every
-native reader already follows. Nothing but these fields is stored.
+The service rejects the whole document when: the schema is unknown; any key
+is one this section does not name; an id is malformed or its provider
+unknown; a percentage is not a finite number in 0–100; `observed_at` is more
+than 5 minutes in the future or more than 24 hours old; a `resets_at` is not
+after `observed_at`, or is more than one window after it; or a
+`window_minutes` contradicts an id that defines its own window. For those ids
+null is accepted and stored as the defined value, because the service's
+provider-posture decision depends on these windows being what the id says.
+
+The service stores an accepted reading with `observed_at` no later than its
+own clock at receipt, so a scraper whose clock runs ahead cannot hold a meter
+against newer native readings. An accepted meter replaces the stored one only
+if its `observed_at` is newer, the rule every native reader already follows.
+Nothing but these fields is stored.
+
+**How the scraper learns the outcome.**
+
+| transport | stored or ignored | rejected (do not retry unchanged) | busy (retry later) |
+|---|---|---|---|
+| `token-usage observe` | exit 0; stdout `{"accepted": [ids], "ignored": [ids]}` | exit 1; reason on stderr | exit 1; stderr names the store lock |
+| `POST /v1/observations` (HTTP/1.1 over the Unix socket, body at most 64 KB) | 200 with the same JSON | 400 `{"error": reason}`; 413 when too large | 503 `{"error": reason}` |
+
+`ignored` ids had a stored reading at least as new; that is success.
 
 A scraped reading and a native reading of the same meter id are the same
 account-wide fact from two observers; the newer wins and `source` says which.
@@ -232,13 +306,13 @@ account-wide fact from two observers; the newer wins and `source` says which.
 `quotawatch board` renders one snapshot (or several hosts merged) for a CTO:
 
 ```
-framework0 · store 2 min old · prefer openai (anthropic 5h gated)
+agenthost · last scan 2m ago · prefer openai (Anthropic is gated; OpenAI remains available)
 METER        USED  LEFT/h  BURN/h  RESETS   SEEN
 Claude 5h     91%    4.5     7.0   2h00m    3m   ! exhausts before reset
 Claude wk     62%    0.4     0.3   4d02h    3m
 Codex wk      15%    0.6      –    5d18h   41m
 PROJECT/SEAT           PANE  MODEL        TURNS/h  CACHED/h  CTX   SHARE
-webapp                                       410     71.2M          64%
+webapp                                       400     71.2M          64%
   webapp-lane-a        %212  opus-5-5        310     58.0M   190k   52%  ! turns cached
   ...
 ```
@@ -274,7 +348,8 @@ Ted's desk runs i3 with i3status (`output_format = "i3bar"`) on X11.
 | fleet install (opt-in) | dotfiles `scripts/install` | same pattern as `install-token-tripwire` |
 | `usage` skill reading the snapshot | orgs | optional; the skill keeps working without it |
 
-A public release needs the service in a public repo: see the product note.
+A public release needs the service in a public repo: see
+[the product note](quota-product-note.md).
 
 ## Gaps the tracer leaves open
 
