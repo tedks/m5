@@ -246,11 +246,14 @@ evidence.
 | `cached_share` | number | 0–1, of this provider's cached tokens on this host in the window |
 | `incidents` | [string] | open tripwire conditions, each at most once: `turns`, `cached`, `context`, `broad` |
 
-**Long names.** A `project`, `worktree` or `model` has `/` and `\` replaced
-with `_`. If the result is longer than 64 characters the producer emits its
-first 55 characters, `~`, and the first 8 hexadecimal digits of the SHA-256
-of the whole name (UTF-8), so two long names that share a prefix stay
-distinct and the same name gets the same label on every host.
+**Names the producer has to change.** In a `project`, `worktree` or `model`
+the producer replaces each `/`, `\` and control character with `_`. If that
+changed the name, or the result is longer than 64 characters, the label is
+the first 55 characters of the result, `~`, and the first 8 hexadecimal
+digits of the SHA-256 of the original name's bytes as the filesystem or
+harness gave them. So two names that differ only in a replaced character, or
+only past a long shared prefix, stay distinct, and the same name gets the same
+label on every host. A name that needed no change is emitted as it is.
 
 **Project** — seats summed by `project` and `provider`: `project`, `provider`,
 `seats`, `live_seats`, `turns_per_hour`, `cached_per_hour`,
@@ -266,7 +269,7 @@ condition, or null:
 | condition | detail |
 |---|---|
 | `turns` | `turns/h 315>300` |
-| `cached` | `cached/h 60.2M>60.0M` |
+| `cached` | `cached/h 60.2M>60.0M` (numbers may carry `k`, `M` or `B`) |
 | `context` | `avg ctx 127.8k-387.5k>100.0k for 30m` (the range may be one value) |
 | `broad` | `broad searches/60m 5>3` |
 

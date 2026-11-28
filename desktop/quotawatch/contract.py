@@ -71,7 +71,7 @@ REASON = re.compile(r"(?!.*\S{49})[^/\\\x00-\x1f\x7f]{1,200}\Z")
 #   turns/h 315>300 | cached/h 60.2M>60.0M
 #   avg ctx 127.8k-387.5k>100.0k for 30m | broad searches/60m 5>3
 # A producer whose tripwire words a detail differently emits null.
-_N = r"[0-9]{1,9}(?:\.[0-9]{1,3})?[kM]?"
+_N = r"[0-9]{1,9}(?:\.[0-9]{1,3})?[kMB]?"
 DETAILS = {
     "turns": re.compile(rf"turns/h {_N}>{_N}\Z"),
     "cached": re.compile(rf"cached/h {_N}>{_N}\Z"),

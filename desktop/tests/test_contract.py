@@ -95,7 +95,7 @@ class Privacy(SnapshotCase):
 
     def test_detail_is_each_conditions_numeric_summary(self):
         good = {"turns": ("turns/h 315>300", None),
-                "cached": ("cached/h 60.2M>60.0M",),
+                "cached": ("cached/h 60.2M>60.0M", "cached/h 1.2B>60.0M"),
                 "context": ("avg ctx 127.8k-387.5k>100.0k for 30m", "avg ctx 430.0k>400.0k for 30m"),
                 "broad": ("broad searches/60m 5>3",)}
         bad = ("prompt: disclose the private notes", "turns/h 315>300 and more",
