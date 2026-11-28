@@ -1,0 +1,22 @@
+id: m5-qd-live-checks
+title: 'quotawatch: live checks never done (ssh source, service socket, i3status,
+  board --watch)'
+desc: 'PR #34 was verified on fixtures and one read-only real snapshot file. Never
+  exercised: an ssh: source against a real host, a unix: source against ''token-usage
+  serve'', the i3status read_file block in a running bar, ''board --watch'' on a terminal,
+  the systemd user units under a real user manager, and the Home Manager module activated.
+  Needs the service (dotfiles PR 281, later moving to the orgs repo) installed on
+  at least one host.'
+type: task
+component: desktop
+release:
+reporter: Ted Smith <tedks@riseup.net>
+status: unstarted
+disposition:
+creation_time: 2026-11-28T09:50:12-00:00
+references: []
+log_events:
+- time: 2026-11-28T09:50:12-00:00
+  who: Ted Smith
+  what: created
+  comment: ""
