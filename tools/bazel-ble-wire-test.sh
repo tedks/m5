@@ -7,6 +7,7 @@ trap 'rm -rf -- "$stage"' EXIT
 files=(
   companion/app/src/main/java/com/quotawatch/api/QuotaData.kt
   companion/app/src/main/java/com/quotawatch/ble/BleClient.kt
+  desktop/quotawatch/ble.py
   firmware/src/main.cpp
   tools/ble_wire_contract.py
 )
