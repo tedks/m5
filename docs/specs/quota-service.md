@@ -250,15 +250,18 @@ evidence.
 the producer replaces with `_` each `/`, `\`, `~`, code point U+0000 to
 U+001F, U+007F, and each byte that is not valid UTF-8. If that changed the
 name, or the result is longer than 64 characters, the label is the first 55
-characters of the result, `~`, and the first 8 hexadecimal digits of the
-SHA-256 of the original name. The hash input is the original name's UTF-8
+characters of the result, `~`, and the first 8 hexadecimal digits, in lower
+case, of the SHA-256 of the original name. The hash input is the original name's UTF-8
 encoding (for a model, the decoded string the harness reported; for a
 directory name that is not valid UTF-8, its bytes on disk). A name that
 needed no change is emitted as it is. Because `~` is always replaced, it
 appears in a label only before that hash, and the validator rejects any other
-use: a generated label can never equal an unchanged name, two names that
-differ only in a replaced character or past a long shared prefix stay
-distinct, and the same name gets the same label on every host.
+use: a generated label can never equal an unchanged name, and the same name
+gets the same label on every host. Two names that differ only in a replaced
+character, or only past a long shared prefix, get different labels unless
+their 32-bit hash prefixes collide, which is unlikely and not impossible; a
+consumer that needs certainty about project identity should not rely on
+labels.
 
 **Project** — seats summed by `project` and `provider`: `project`, `provider`,
 `seats`, `live_seats`, `turns_per_hour`, `cached_per_hour`,
