@@ -233,10 +233,10 @@ evidence.
 
 | key | type | meaning |
 |---|---|---|
-| `session` | string | session id; a Claude subagent is `parent/agent` |
+| `session` | string | session id of at most 64 characters from `[A-Za-z0-9._:@-]`; a Claude subagent is `parent/agent`, each part bounded the same way |
 | `provider`, `model` | string | `model` is at most 64 characters with no `/` |
 | `project` | string | first directory under the projects root; one path component, at most 64 characters |
-| `worktree` | string | last component of the working directory, at most 64 characters; empty when the session has none |
+| `worktree` | string | last component of the working directory, at most 64 characters; empty when the session has none. The producer truncates a longer `project`, `worktree` or `model` to 64 and replaces a path separator with `_`; a seat whose session id does not fit is dropped and counted in `errors` |
 | `pane` | string \| null | tmux pane `%N` when known (`--panes`, or an incident recorded it) |
 | `live` | bool | a turn in the last 10 minutes |
 | `first`, `last` | TIME | first and last turn in the window |
@@ -279,7 +279,7 @@ search root a `broad` incident names is a path and is never forwarded.
 - **Several hosts.** A frontend merging snapshots keeps, per meter id, the
   reading with the newest `observed_at`; on a tie a live reading beats an
   expired one, then the higher `used_percent`, then the later `resets_at`,
-  then the host whose name sorts first, so every frontend picks the same
+  then the host whose name sorts first by code point, so every frontend picks the same
   one. A reading observed more
   than 300 seconds ahead of the frontend's own clock is not eligible and is
   reported against its host, so one badly wrong clock cannot mask every other
@@ -290,7 +290,8 @@ search root a `broad` incident names is a path and is never forwarded.
   `burn_pct_per_hour` and `exhausts_before_reset` are
   measurements one host made over its own history: when the winning reading
   has none, the frontend takes the burn from the freshest other reading of the
-  same window (same id and `resets_at`), says which host it came from, and
+  same window (same id and `resets_at`) that has one, skipping readings whose
+  burn is null, says which host it came from, and
   recomputes `exhausts_before_reset` with `contract.exhausts` from that burn
   and the winning reading's own percent and times.
   Seats, projects and incidents are concatenated with their host;

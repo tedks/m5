@@ -228,6 +228,23 @@ class SecondRound(SnapshotCase):
         inc["session"] = None                      # an incident always names its session
         self.rejects("session")
 
+    def test_session_id_is_short(self):
+        self.snap["seats"][0]["session"] = "sk-ant-api03-" + "A" * 60
+        self.rejects("session")
+        self.setUp()
+        self.snap["seats"][0]["session"] = "a" * 64 + "/" + "b" * 64      # parent/agent, each bounded
+        contract.validate_snapshot(self.snap, strict=True)
+        self.snap["seats"][0]["session"] = "a" * 64 + "/" + "b" * 65
+        self.rejects("session")
+
+    def test_digits_are_ascii(self):
+        inc = self.snap["incidents"][0]
+        inc["detail"] = "turns/h \u0663\u0661\u0665>300"                  # Arabic-Indic digits
+        self.rejects("detail")
+        self.setUp()
+        self.snap["seats"][0]["pane"] = "%\u0663"
+        self.rejects("pane")
+
     def test_duplicate_incident_keys(self):
         self.snap["incidents"].append(dict(self.snap["incidents"][0]))
         self.rejects("duplicate")

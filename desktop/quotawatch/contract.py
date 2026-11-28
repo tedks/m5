@@ -18,9 +18,10 @@ Every text field is one of three kinds, and only the last is free text:
 
 - closed: enumerations, times, meter ids, panes, an incident's key and detail
   (each has a grammar);
-- labels the producer copies from its machine: host, session id, project,
-  worktree and model names (at most 64 characters, no path separator), and a
-  meter's source (at most 64). A directory or model named after a secret
+- labels the producer copies from its machine: host, project, worktree and
+  model names and a meter's source (at most 64 characters, no path
+  separator), and a session id (at most 64, or two such parts joined by one
+  '/' for a subagent). A directory or model named after a secret
   would pass; nothing else can reach these fields;
 - free text: an error reason and a posture reason. One line of 200 characters,
   no path separator, no unbroken run longer than 48, which keeps out paths
@@ -57,9 +58,9 @@ SOURCE_TEXT = re.compile(r"[\x20-\x2e\x30-\x7e]{1,64}\Z")       # a meter's sour
 LABEL = re.compile(r"[\x20-\x39\x3b-\x7e]{1,15}\Z")             # printable ASCII, no ':'
 NAME = re.compile(r"[^/\\\x00-\x1f\x7f]{1,64}\Z")               # project, model
 WORKTREE = re.compile(r"[^/\\\x00-\x1f\x7f]{0,64}\Z")           # empty when the session has no cwd
-SESSION = re.compile(r"[A-Za-z0-9._:@-]{1,128}(/[A-Za-z0-9._:@-]{1,128})?\Z")
-PANE = re.compile(r"%\d{1,9}\Z")
-TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z\Z")
+SESSION = re.compile(r"[A-Za-z0-9._:@-]{1,64}(/[A-Za-z0-9._:@-]{1,64})?\Z")   # id, or parent/agent
+PANE = re.compile(r"%[0-9]{1,9}\Z")
+TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?Z\Z")
 ERROR_KEY = re.compile(r"(%s)(\.[a-z0-9_.-]{1,64})?\Z" % "|".join(ERROR_PARTS))
 # A reason is one line with no path separator: an exception message that
 # carries a file path is replaced by the producer, not forwarded.
@@ -70,12 +71,12 @@ REASON = re.compile(r"(?!.*\S{49})[^/\\\x00-\x1f\x7f]{1,200}\Z")
 #   turns/h 315>300 | cached/h 60.2M>60.0M
 #   avg ctx 127.8k-387.5k>100.0k for 30m | broad searches/60m 5>3
 # A producer whose tripwire words a detail differently emits null.
-_N = r"\d{1,9}(?:\.\d{1,3})?[kM]?"
+_N = r"[0-9]{1,9}(?:\.[0-9]{1,3})?[kM]?"
 DETAILS = {
     "turns": re.compile(rf"turns/h {_N}>{_N}\Z"),
     "cached": re.compile(rf"cached/h {_N}>{_N}\Z"),
-    "context": re.compile(rf"avg ctx {_N}(?:-{_N})?>{_N} for \d{{1,5}}m\Z"),
-    "broad": re.compile(rf"broad searches/\d{{1,5}}m {_N}>{_N}\Z"),
+    "context": re.compile(rf"avg ctx {_N}(?:-{_N})?>{_N} for [0-9]{{1,5}}m\Z"),
+    "broad": re.compile(rf"broad searches/[0-9]{{1,5}}m {_N}>{_N}\Z"),
 }
 
 MAX_FUTURE_SECONDS = 300      # clock skew tolerated between an observer and the service
