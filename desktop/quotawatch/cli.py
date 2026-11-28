@@ -95,9 +95,12 @@ def specs(args):
 
 
 def gather(args):
-    """(view, any_source_ok) for the sources and clock in args."""
-    now = args.now or merge.utcnow()
+    """(view, now, any_source_ok). The render clock is read after the sources
+    have loaded, so a reading that expired or went stale while a slow source
+    loaded is shown as such, and the bar's time is when the line was made.
+    --now pins it for tests."""
     snaps, errors = source.load_all(specs(args), args.timeout, runner=args.runner, stdin=args.stdin)
+    now = args.now or merge.utcnow()
     return merge.merge(snaps, errors, now), now, bool(snaps)
 
 

@@ -10,7 +10,7 @@ import types
 import unittest
 from unittest import mock
 
-from helpers import A, B
+from helpers import A, B, at
 from quotawatch import cli
 
 NOW = ["--now", "2026-11-28T08:00:30Z"]
@@ -155,14 +155,76 @@ class TestBleSendDeadline(unittest.TestCase):
         return code, calls, err.getvalue()
 
     def test_write_gets_only_what_loading_left(self):
-        code, calls, _ = self.run_send(0.3, 1)
+        code, calls, _ = self.run_send(0.3, 6)
         self.assertEqual(code, 0)
-        self.assertTrue(0.4 < calls[0] < 0.75, calls)
+        self.assertTrue(5.4 < calls[0] < 5.75, calls)
 
     def test_loading_past_the_deadline_sends_nothing(self):
         code, calls, err = self.run_send(0.6, 0.5)
         self.assertEqual((code, calls), (1, []))
-        self.assertIn("timed out after 0.5s before sending", err)
+        self.assertIn("loading the sources used the --timeout 0.5s budget", err)
+
+    def test_less_than_the_write_minimum_left_sends_nothing(self):
+        # council round 2: 0.3 s of loading under --timeout 5.2 leaves 4.9 s, under the 5 s minimum
+        code, calls, err = self.run_send(0.3, 5.2)
+        self.assertEqual((code, calls), (1, []))
+        self.assertIn("the write needs at least 5s", err)
+
+
+class TestClockAfterLoading(unittest.TestCase):
+    """Council round 2: the render clock is read after the sources load."""
+
+    def slow_source(self, until):
+        """A fake clock at 08:00 and a runner that 'takes' until `until` to load host a."""
+        with open(A, "rb") as f:
+            body = f.read()
+        clock = [at("2026-11-28T08:00:00Z")]
+
+        def runner(argv, timeout):
+            clock[0] = at(until)
+            return 0, body, b""
+        return clock, runner
+
+    def bar(self, until):
+        clock, runner = self.slow_source(until)
+        out = io.StringIO()
+        with mock.patch("quotawatch.merge.utcnow", lambda: clock[0]):
+            cli.main(["bar", "--source", "local"], runner=runner, out=out, tz=timezone.utc)
+        return out.getvalue()
+
+    def test_bar_past_a_reset_during_loading(self):
+        line = self.bar("2026-11-28T10:00:30Z")  # the 5h window reset at 10:00
+        self.assertNotIn("5h 91%", line)
+        self.assertTrue(line.rstrip().endswith(" 10:00"), line)
+
+    def test_bar_past_the_stale_boundary_during_loading(self):
+        line = self.bar("2026-11-28T13:19:01Z")  # Codex weekly observed 07:19:00
+        self.assertIn("X ?", line)
+
+    def test_board_and_snapshot_too(self):
+        for cmd in ("board", "snapshot"):
+            clock, runner = self.slow_source("2026-11-28T10:00:30Z")
+            out = io.StringIO()
+            with mock.patch("quotawatch.merge.utcnow", lambda: clock[0]):
+                cli.main([cmd, "--source", "local"], runner=runner, out=out)
+            text = out.getvalue()
+            if cmd == "snapshot":
+                self.assertEqual(json.loads(text)["now"], "2026-11-28T10:00:30Z")
+            else:
+                self.assertIn("Claude 5h           –", text)
+
+    def test_ble_lines_and_send(self):
+        for argv in (["ble", "lines", "--source", "local"],
+                     ["ble", "send", "--source", "local", "--timeout", "20"]):
+            clock, runner = self.slow_source("2026-11-28T10:00:30Z")
+            sent, out = [], io.StringIO()
+            with mock.patch("quotawatch.ble._now", lambda: clock[0]), \
+                    mock.patch("quotawatch.ble.send", lambda data, address=None, timeout=20: sent.append(data)), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(cli.main(argv, runner=runner, out=out), 0)
+            written = out.getvalue() if argv[1] == "lines" else sent[0].decode()
+            self.assertNotIn("Claude 5h", written)
+            self.assertIn("Claude wk:62", written)
 
 
 class TestOptionalModules(unittest.TestCase):

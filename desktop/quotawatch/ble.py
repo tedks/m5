@@ -228,7 +228,6 @@ def _snapshot_lines(args, timeout=20):
     specs = list(args.source or [])
     if getattr(args, "source_pos", None) is not None:
         specs.insert(0, args.source_pos)
-    now = getattr(args, "now", None) or _now()
     # Sources load concurrently under one deadline `timeout` seconds away.
     snaps, errors = source.load_all(specs or source.default_specs(), timeout,
                                     runner=getattr(args, "runner", None),
@@ -237,6 +236,9 @@ def _snapshot_lines(args, timeout=20):
         print(f"quotawatch ble: {spec}: {reason}", file=sys.stderr)
     if not snaps:
         raise ValueError("no source could be read")
+    # the clock is read after loading, just before the lines are built, so a
+    # reading that expired or went stale during a slow load is not sent
+    now = getattr(args, "now", None) or _now()
     return lines({"meters": merge.merge(snaps, errors, now)["meters"]}, now, limit=args.limit)
 
 
@@ -264,14 +266,18 @@ def _cmd_lines(args):
     return 0
 
 
+MIN_WRITE_SECONDS = 5  # the least of --timeout left for the scan, connect and write
+
+
 @_reporting
 def _cmd_send(args):
     # --timeout bounds the whole command: loading and the BLE write share one deadline.
     deadline = time.monotonic() + args.timeout
     wire = _snapshot_lines(args, timeout=args.timeout)
     remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise BleError(f"timed out after {args.timeout:g}s before sending (loading the sources)")
+    if remaining < MIN_WRITE_SECONDS:  # a scan and connect need time of their own
+        raise BleError(f"loading the sources used the --timeout {args.timeout:g}s budget: "
+                       f"{max(0, remaining):.1f}s left, the write needs at least {MIN_WRITE_SECONDS}s")
     send(payload(wire), address=args.address, timeout=remaining)
     print(f"sent {len(wire)} line(s)", file=sys.stderr)
     return 0
