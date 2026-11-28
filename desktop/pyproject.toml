@@ -1,0 +1,30 @@
+# Standard setuptools build of the quotawatch package. The core needs only the
+# standard library; the extras pull in what the optional subcommands import
+# lazily (quotawatch.ble needs bleak for `ble send`; quotawatch.scrape's
+# WebKit fetcher needs PyGObject plus the WebKitGTK typelibs, which pip cannot
+# install: they come from the distribution or from the Nix package's
+# withScrape override). See README.md "Install".
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "quotawatch"
+version = "0.1.0"
+description = "Linux frontends of the QuotaWatch quota service: i3 bar segment, terminal board, M5 over BLE"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"  # SPDX; the repository LICENSE file is MIT
+dependencies = []
+
+[project.optional-dependencies]
+ble = ["bleak"]
+scrape = ["PyGObject"]
+
+[project.scripts]
+quotawatch = "quotawatch.cli:main"
+
+[tool.setuptools]
+# The whole package directory, so modules added by sibling branches
+# (ble.py, scrape.py, scrape_webkit.py) are included without editing this.
+packages = ["quotawatch"]

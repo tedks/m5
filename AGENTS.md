@@ -62,7 +62,19 @@ companion/                 Android project (Gradle/Kotlin, Jetpack Compose)
   wear/                    Wear OS companion (syncs via Data Layer — experimental)
   app/build/outputs/apk/debug/app-debug.apk   built phone APK
 
-flake.nix                  Nix dev shell: JDK17, Gradle, Android SDK, PlatformIO, esptool, android-tools
+desktop/                   quotawatch: Linux frontends of the quota service (Python 3.11+, stdlib only)
+  quotawatch/              the package: cli, source, merge, bar (i3status segment), board
+  tests/                   unittest suite incl. test_packaging.py; fixtures/ holds snapshots
+  bin/quotawatch           launcher for `ln -s` into ~/.bin (no install step)
+  systemd/                 plain user units: quotawatch-{bar,ble}.{service,timer} (not enabled)
+  nix/package.nix          the Nix package (withBle, withScrape overrides)
+  nix/home-manager.nix     Home Manager module programs.quotawatch (all enables default false)
+  pyproject.toml           setuptools build, `quotawatch` console script
+  README.md                commands, sources, i3status snippet, install routes
+
+flake.nix                  Nix dev shells: JDK17, Gradle, Android SDK, PlatformIO, esptool, android-tools
+                           (default); bazel_7 + python (buildinfra). Also packages.quotawatch
+                           (= default) and homeManagerModules.quotawatch (= default)
 .github/workflows/         Release: builds APK + firmware on push to main (updates `latest` prerelease) and on v* tags
 ```
 
@@ -79,6 +91,15 @@ The portable BLE source contract uses the separate `buildinfra` shell:
 It checks firmware/phone interface text only. Firmware compilation, APK builds,
 flashing and adb remain explicit operator workflows below; no Bazel target
 invokes them.
+
+The desktop tool needs no dev shell. Its tests:
+`cd desktop && PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests`.
+`nix build .#quotawatch` builds it and runs the same tests in the check
+phase. The flake's Home Manager module and the units in `desktop/systemd/`
+are opt-in and are not installed or enabled on any host by this repository
+(see `desktop/README.md` "Install"). To check only this part, build the
+package rather than running `nix flake check`, which also evaluates the
+Android dev shell.
 
 ## Hardware / machine map
 

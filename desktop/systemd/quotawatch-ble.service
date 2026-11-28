@@ -1,0 +1,40 @@
+# quotawatch-ble.service: send the quota lines to the M5 over BLE once.
+#
+# Plain user unit for hosts without Home Manager. Nothing in this repository
+# links, enables or starts it; see desktop/README.md "Install". It needs the
+# quotawatch.ble module (the `ble` subcommand) and the bleak package for the
+# python3 that runs ~/.bin/quotawatch.
+#
+# Input. `quotawatch ble send` loads its sources the way the bar does:
+# QUOTAWATCH_SOURCES from the environment file (comma separated, e.g.
+# ssh:hostA,ssh:hostB), else `local` (token-usage snapshot --panes on this
+# host). Several hosts are merged first: per meter the newest reading. A
+# failing source is reported in the journal and the lines come from the rest;
+# if every source fails, nothing is sent and the unit is marked failed.
+# QUOTAWATCH_BLE_ADDRESS=AA:BB:CC:DD:EE:FF skips the scan for the service UUID.
+#
+# Failure handling: --timeout 20 bounds the whole command (5 s are reserved
+# for the scan, connect and write and 0.6 s for the loader's grace; the
+# sources load concurrently in the other 14.4 s, and one that is slower is
+# dropped and logged), so a run takes at most about 20 s;
+# TimeoutStartSec=60 kills anything quotawatch cannot bound itself (the whole
+# control group, ssh children included). Nothing needs cleaning up afterwards: the M5
+# keeps showing what it last received. A timer tick during a run joins it
+# instead of starting another. There is no ordering on bluetooth.target or
+# network-online.target (system targets a user manager does not see); a
+# send that finds no adapter or no watch fails and the next tick retries.
+
+[Unit]
+Description=QuotaWatch: send quota lines to the M5 over BLE (quotawatch ble send)
+Documentation=https://github.com/tedks/m5/blob/main/desktop/README.md
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.bin:%h/.local/bin:%h/.nix-profile/bin:/etc/profiles/per-user/%u/bin:/run/current-system/sw/bin:/usr/local/bin:/usr/bin:/bin
+# QUOTAWATCH_SOURCES=... (shared with the bar unit) and the optional
+# QUOTAWATCH_BLE_ADDRESS come from here. Optional ("-"): without it the
+# source is `local` and the watch is found by scanning.
+EnvironmentFile=-%h/.config/quotawatch/env
+ExecStart=/bin/sh -c 'exec %h/.bin/quotawatch ble send --timeout 20 $${QUOTAWATCH_BLE_ADDRESS:+--address "$$QUOTAWATCH_BLE_ADDRESS"}'
+TimeoutStartSec=60
+Nice=10

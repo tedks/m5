@@ -1,0 +1,32 @@
+{
+ "schema": "quota-snapshot/1",
+ "generated_at": "2026-11-28T08:00:00Z",
+ "host": "nullhost",
+ "window_minutes": 60,
+ "store": {"scanned": false, "age_seconds": null},
+ "meters": [
+  {"id": "github.actions", "provider": "github", "label": "Actions", "window_minutes": null,
+   "used_percent": 40, "resets_at": null, "observed_at": "2026-11-28T07:00:00Z", "age_seconds": 3600,
+   "expired": false, "seconds_to_reset": null, "allowance_pct_per_hour": null,
+   "burn_pct_per_hour": null, "exhausts_before_reset": null, "source": "test"},
+  {"id": "openai", "provider": "openai", "label": "Codex", "window_minutes": 10080,
+   "used_percent": null, "resets_at": "2026-11-28T05:00:00Z", "observed_at": "2026-11-28T01:00:00Z", "age_seconds": 25200,
+   "expired": true, "seconds_to_reset": null, "allowance_pct_per_hour": null,
+   "burn_pct_per_hour": null, "exhausts_before_reset": null, "source": "test"}
+ ],
+ "posture": null,
+ "seats": [
+  {"session": "s/sub", "provider": "openai", "model": "unknown", "project": "misc", "worktree": "",
+   "pane": null, "live": false, "first": "2026-11-28T07:10:00Z", "last": "2026-11-28T07:20:00Z",
+   "turns_per_hour": 0, "cached_per_hour": 0, "uncached_per_hour": 0, "output_per_hour": 0,
+   "avg_context": 0, "cached_share": 0, "incidents": ["broad"]}
+ ],
+ "projects": [],
+ "incidents": [
+  {"key": "orphan|broad", "condition": "broad", "phase": "breach", "since": "2026-11-28T07:30:00Z",
+   "recovered": null, "session": "orphan", "project": null, "model": null, "pane": null, "detail": null},
+  {"key": "gone|turns", "condition": "turns", "phase": "recovered", "since": "2026-11-28T06:30:00Z",
+   "recovered": "2026-11-28T07:10:00Z", "session": "gone", "project": null, "model": null, "pane": null, "detail": null}
+ ],
+ "errors": {"seats": "partial", "posture": "token-usage posture failed"}
+}

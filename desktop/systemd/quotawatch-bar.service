@@ -1,0 +1,56 @@
+# quotawatch-bar.service: write the i3status segment once.
+#
+# Plain user unit for hosts without Home Manager. Nothing in this repository
+# links, enables or starts it; see desktop/README.md "Install". Assumes the
+# launcher is linked at ~/.bin/quotawatch and that $HOME contains no spaces.
+#
+# Failure handling, in order of what can go wrong:
+#
+# - A source that hangs (ssh to a host that is down, a wedged token-usage):
+#   each command source runs under quotawatch's own --timeout (20 s, given
+#   explicitly below so the arithmetic is visible). Sources are fetched
+#   concurrently (8 at a time, at most 64) under one shared 20 s deadline,
+#   so a normal run takes at most about 20 s plus rendering.
+#   A file source blocked on a hung network mount is abandoned at that
+#   deadline too. TimeoutStartSec=45 is the backstop for anything else
+#   quotawatch cannot bound itself (a bug); systemd then kills the whole
+#   control group, ssh children included.
+# - A run that is killed (that timeout, or any signal) never reaches
+#   quotawatch's own fallback, so the old line would stay in the file looking
+#   current. ExecStopPost= therefore rewrites the file with the fallback line
+#   ("quota ? ~ Sat HH:MM", produced by quotawatch from an empty stdin source) whenever
+#   the run did not end in success. A run that merely had failing sources
+#   exits 0 after writing a line marked "~", so this does not fire for it.
+# - The writer stopping altogether (timer stopped or removed, user manager
+#   gone): nothing runs to rewrite the line, but every line ends with the
+#   local weekday and time it was written (Sat HH:MM), so the bar shows an
+#   old marker.
+# - The timer firing while a run is still going: starting a oneshot unit that
+#   is already activating does not start a second copy; the start request
+#   joins the running one. Runs cannot pile up.
+# - Login before the network is up: there is deliberately no ordering against
+#   network-online.target (a user manager cannot see the system's target, and
+#   waiting would leave the bar empty). ssh sources fail within their
+#   ConnectTimeout, the bar shows the other sources plus "~", and the next
+#   tick retries. Before the first run the file does not exist and i3status
+#   shows its format_bad text; the file lives under $XDG_RUNTIME_DIR (%t), so
+#   a stale line never survives a logout.
+
+[Unit]
+Description=QuotaWatch i3status segment (quotawatch bar --write)
+Documentation=https://github.com/tedks/m5/blob/main/desktop/README.md
+
+[Service]
+Type=oneshot
+# The user manager's default PATH has neither ~/.bin nor the Nix profiles, so
+# the `local` source would not find token-usage. Set it explicitly; the
+# environment file below may override it (EnvironmentFile= wins over
+# Environment=).
+Environment=PATH=%h/.bin:%h/.local/bin:%h/.nix-profile/bin:/etc/profiles/per-user/%u/bin:/run/current-system/sw/bin:/usr/local/bin:/usr/bin:/bin
+# QUOTAWATCH_SOURCES=ssh:hostA,ssh:hostB and similar. Optional ("-"): without
+# it the source is `local`.
+EnvironmentFile=-%h/.config/quotawatch/env
+ExecStart=%h/.bin/quotawatch bar --write %t/quotawatch/i3status --timeout 20
+ExecStopPost=/bin/sh -c 'test "$$SERVICE_RESULT" = success || %h/.bin/quotawatch bar --write %t/quotawatch/i3status --source -'
+TimeoutStartSec=45
+Nice=10
