@@ -155,4 +155,7 @@ def main(argv=None, *, runner=None, stdin=None, out=None, tz=None):
         code = args.func(args)
     except KeyboardInterrupt:
         return 130
+    except source.TooManySources as e:
+        print(f"quotawatch: {e}", file=sys.stderr)
+        return 2
     return 0 if code is None else code

@@ -83,6 +83,18 @@ class TestCli(unittest.TestCase):
             self.run_cli(["snapshot"], runner=runner)
         self.assertEqual(calls, [["token-usage", "snapshot", "--panes"]])
 
+    def test_too_many_sources_is_a_usage_error_and_bar_still_writes(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "i3status")
+            argv = ["bar", "--write", path] + ["--source", "ssh:a"] * 65
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                code, _ = self.run_cli(argv, runner=failing)
+            self.assertEqual(code, 2)
+            self.assertIn("at most 64 sources, got 65", err.getvalue())
+            with open(path) as f:
+                self.assertEqual(f.read(), "quota ? ~ 08:00")
+
     def test_stdin_source(self):
         with open(A, "rb") as f:
             code, out = self.run_cli(["snapshot", "--source", "-"], stdin=io.BytesIO(f.read()))

@@ -6,6 +6,7 @@ import socket
 import socketserver
 import tempfile
 import threading
+import time
 import unittest
 
 from helpers import A
@@ -164,6 +165,108 @@ class TestUnixSocket(unittest.TestCase):
         with self.assertRaises(SourceError) as cm:
             load("unix:" + self.path, 0.3)
         self.assertIn("timed out", cm.exception.reason)
+
+
+class TestBounds(unittest.TestCase):
+    """Council round 1: one deadline for unix:, a size cap everywhere, a worker cap."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.path = os.path.join(self.dir.name, "s")
+
+    def raw_server(self, reply):
+        """A listener that, per connection, reads the request and calls reply(conn)."""
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(self.path)
+        srv.listen(4)
+        self.addCleanup(srv.close)
+
+        def serve():
+            while True:
+                try:
+                    conn, _ = srv.accept()
+                except OSError:
+                    return
+                with conn:
+                    try:
+                        conn.recv(4096)
+                        reply(conn)
+                    except OSError:
+                        pass
+        threading.Thread(target=serve, daemon=True).start()
+
+    def test_dripping_reply_is_cut_at_the_deadline(self):
+        def drip(conn):  # a byte every 0.1 s for 3 s: each recv succeeds, the total does not
+            conn.sendall(b"HTTP/1.0 200 OK\r\n\r\n")
+            for _ in range(30):
+                conn.sendall(b" ")
+                time.sleep(0.1)
+        self.raw_server(drip)
+        start = time.monotonic()
+        with self.assertRaises(SourceError) as cm:
+            load("unix:" + self.path, 0.5)
+        self.assertIn("timed out", cm.exception.reason)
+        self.assertLess(time.monotonic() - start, 1.5)
+
+    def test_oversized_reply(self):
+        def big(conn):
+            conn.sendall(b"HTTP/1.0 200 OK\r\n\r\n")
+            chunk = b" " * 65536
+            for _ in range(source.MAX_BYTES // len(chunk) + 4):
+                conn.sendall(chunk)
+        self.raw_server(big)
+        with self.assertRaises(SourceError) as cm:
+            load("unix:" + self.path, 10)
+        self.assertIn("larger than 8 MiB", cm.exception.reason)
+
+    def test_content_length_reply_without_close(self):
+        def keep_open(conn):  # answers, then keeps the connection open for 3 s
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(GOOD) + GOOD)
+            time.sleep(3)
+        self.raw_server(keep_open)
+        start = time.monotonic()
+        self.assertEqual(load("unix:" + self.path, 5)["host"], "agenthost-a")
+        self.assertLess(time.monotonic() - start, 1.5)
+
+    def test_not_http(self):
+        self.raw_server(lambda conn: conn.sendall(b"hello"))
+        with self.assertRaises(SourceError) as cm:
+            load("unix:" + self.path, 2)
+        self.assertEqual(cm.exception.reason, "not an HTTP reply")
+
+    def test_file_stdin_and_command_caps(self):
+        big = os.path.join(self.dir.name, "big.json")
+        with open(big, "wb") as f:
+            f.truncate(source.MAX_BYTES + 1)
+        for spec, kw in ((big, {}), ("-", {"stdin": io.BytesIO(b" " * (source.MAX_BYTES + 1))}),
+                         ("local", {"runner": Runner(result=(0, b" " * (source.MAX_BYTES + 1), b""))})):
+            with self.subTest(spec=spec), self.assertRaises(SourceError) as cm:
+                load(spec, **kw)
+            self.assertIn("larger than 8 MiB", cm.exception.reason)
+        with open(big, "wb") as f:  # exactly the cap is still read (and fails as JSON, not size)
+            f.write(b" " * source.MAX_BYTES)
+        with self.assertRaises(SourceError) as cm:
+            load(big)
+        self.assertIn("invalid JSON", cm.exception.reason)
+
+    def test_worker_cap_and_source_limit(self):
+        lock, state = threading.Lock(), {"now": 0, "max": 0}
+
+        def runner(argv, timeout):
+            with lock:
+                state["now"] += 1
+                state["max"] = max(state["max"], state["now"])
+            time.sleep(0.05)
+            with lock:
+                state["now"] -= 1
+            return 0, GOOD, b""
+
+        snaps, errors = source.load_all(["local"] * 20, runner=runner)
+        self.assertEqual((len(snaps), errors), (20, []))
+        self.assertEqual(state["max"], source.MAX_WORKERS)
+        with self.assertRaises(source.TooManySources):
+            source.load_all(["local"] * 65, runner=runner)
 
 
 if __name__ == "__main__":
