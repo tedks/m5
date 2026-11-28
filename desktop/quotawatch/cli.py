@@ -103,7 +103,8 @@ def gather(args):
 
 def cmd_snapshot(args):
     view, _, ok = gather(args)
-    args.out.write(json.dumps(view, indent=1) + "\n")
+    shown = {k: v for k, v in view.items() if not k.startswith("_")}  # not the raw inputs again
+    args.out.write(json.dumps(shown, indent=1) + "\n")
     return 0 if ok else 1
 
 

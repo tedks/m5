@@ -154,6 +154,57 @@ class TestMerge(unittest.TestCase):
         # 'B' (66) sorts before 'a' (97) by code point, though not case-insensitively
         self.assertEqual(self.winner(self.two("a-host", five, "B-host", five)), "B-host")
 
+    # --- council round 1: decided again at render time
+    def test_donor_going_stale_between_merge_and_render(self):
+        week = self.a["meters"][1]
+        winner = meter(week, used_percent=63.0, observed_at="2026-11-28T07:59:00Z", burn_pct_per_hour=None)
+        donor = meter(week, used_percent=60.0, observed_at="2026-11-28T02:30:00Z", burn_pct_per_hour=0.3)
+        view = merge([with_meters(dict(self.b, host="new"), [winner]),
+                      with_meters(dict(self.b, host="old"), [donor])], [], self.now)
+        self.assertEqual(by_id(view)["anthropic.seven_day"]["burn_host"], "old")  # 5 h 30 m old
+        later = by_id(reage(view, at("2026-11-28T08:45:00Z")))["anthropic.seven_day"]  # 6 h 15 m old
+        self.assertEqual((later["host"], later["burn_pct_per_hour"], later["burn_host"],
+                          later["exhausts_before_reset"]), ("new", None, None, None))
+
+    def test_tied_winner_expiring_before_render(self):
+        five = self.a["meters"][0]  # observed 07:57
+        soon = meter(five, used_percent=90.0, resets_at="2026-11-28T08:30:00Z")
+        late = meter(five, used_percent=50.0)  # resets 10:00
+        view = merge([with_meters(dict(self.b, host="x"), [soon]),
+                      with_meters(dict(self.b, host="y"), [late])], [], self.now)
+        self.assertEqual(by_id(view)["anthropic.five_hour"]["used_percent"], 90.0)
+        m = by_id(reage(view, at("2026-11-28T08:31:00Z")))["anthropic.five_hour"]
+        self.assertEqual((m["host"], m["used_percent"], m["expired"]), ("y", 50.0, False))
+
+    def test_skew_cutoff_uses_the_unrounded_difference(self):
+        week = self.a["meters"][1]
+        ahead = with_meters(dict(self.b, generated_at="2026-11-28T08:10:00Z"),
+                            [meter(week, used_percent=10.0, observed_at="2026-11-28T08:09:00Z",
+                                   burn_pct_per_hour=None)])
+        now = at("2026-11-28T08:09:00Z") - timedelta(seconds=300, milliseconds=400)  # 300.4 s ahead
+        v = merge([self.a, ahead], [], now)
+        self.assertEqual(by_id(v)["anthropic.seven_day"]["host"], "agenthost-a")
+        self.assertEqual(v["dropped"], [{"host": "agenthost-b", "id": "anthropic.seven_day",
+                                         "provider": "anthropic"}])
+        now = at("2026-11-28T08:09:00Z") - timedelta(seconds=299, milliseconds=600)
+        self.assertEqual(by_id(merge([self.a, ahead], [], now))["anthropic.seven_day"]["host"], "agenthost-b")
+
+    def test_same_window_compares_instants_not_strings(self):
+        week = self.a["meters"][1]
+        winner = meter(week, used_percent=63.0, observed_at="2026-11-28T07:59:00Z",
+                       resets_at="2026-12-02T10:00:00.000Z", burn_pct_per_hour=None)
+        donor = meter(week, used_percent=62.0, burn_pct_per_hour=0.3)  # resets_at ...10:00:00Z
+        m = by_id(merge([with_meters(dict(self.b, host="new"), [winner]),
+                         with_meters(dict(self.b, host="old"), [donor])], [], self.now))["anthropic.seven_day"]
+        self.assertEqual(m["burn_host"], "old")
+
+    def test_same_host_equal_generation_does_not_depend_on_order(self):
+        one = with_meters(self.b, [meter(self.b["meters"][0], used_percent=40.0)])
+        two = with_meters(self.b, [meter(self.b["meters"][0], used_percent=70.0)])
+        results = {by_id(merge(order, [], self.now))["anthropic.seven_day"]["used_percent"]
+                   for order in ([one, two], [two, one])}
+        self.assertEqual(len(results), 1)
+
     def test_reading_from_the_future_is_not_eligible_and_is_reported(self):
         # host b's clock runs 400 s ahead: its weekly reading must not mask host a's
         week = self.a["meters"][1]

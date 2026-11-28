@@ -130,12 +130,17 @@ not starting with `-`). For another user or port, add a `Host` entry to
 environment.
 
 Several hosts merge as the spec's "Several hosts" rule says. Per meter id the
-reading with the newest `observed_at` wins (meters are account-wide); on a tie
-the higher percent wins. A reading observed more than 300 s ahead of this
-machine's clock is not used, and the board names it under its host, so one
-skewed clock cannot hide the others. When the winning reading has no measured
-burn, BURN/h comes from another host's reading of the same window, and the
-board says `burn from HOST`. Seats and projects are listed per host, and a
+reading with the newest `observed_at` wins (meters are account-wide). Ties
+go, in order, to a reading whose window is still open over an expired one,
+the higher percent, the later reset, and the host whose name sorts first, so
+the order of `--source` never matters. A reading observed more than 300 s
+ahead of this machine's clock is not used: the board names it under its host
+and the bar shows that provider as `?`, so one skewed clock cannot hide the
+others. When the winning reading has no measured burn, BURN/h comes from the
+freshest other reading of the same window that has one and is not stale, and
+the board says `burn from HOST`. All of this is decided again each time the
+view is drawn, so a reading that expired or went stale since the sources
+were read is treated as such. Seats and projects are listed per host, and a
 seat's SHARE is of that provider's tokens on its own host, not of the merged
 total.
 

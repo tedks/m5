@@ -14,9 +14,11 @@ snapshot`); it is not a contract and may change with the frontend.
                "posture", "errors", "_store_age_at_generation"}],
     "failed": [{"source": SPEC, "reason": str}],
     "meters": [Meter + {"host", "burn_host", "stale"}],  # one per id, sorted by id
+    "dropped": [{"host", "id", "provider"}],  # readings too far ahead of the clock
     "seats": [Seat + {"host"}],               # by cached_per_hour, largest first
     "projects": [Project + {"host"}],         # same order
     "incidents": [Incident + {"host"}],
+    "_inputs": {"snapshots", "errors"},  # what reage() merges again; hosts sorted by name
   }
 
 Rules (docs/specs/quota-service.md, "Several hosts"):
@@ -30,15 +32,17 @@ Rules (docs/specs/quota-service.md, "Several hosts"):
   `meters.<id>`, so one skewed clock cannot mask the other hosts.
 - burn_pct_per_hour and exhausts_before_reset are one host's measurement.
   When the winner has no burn, both come from the freshest other eligible
-  reading of the same window (same id and resets_at) that has a burn and is
+  reading of the same window (same id, and resets_at the same instant) that has a burn and is
   not stale at `now` (readings without a burn are skipped, not chosen);
   `burn_host` names the host they came from (null when there is no burn).
   exhausts_before_reset is then contract.exhausts() of that burn with the
   winner's own percent and times, never the donor's verdict.
 - Two snapshots from the same `host` name are the same counts twice; only the
-  one generated last is kept.
-- Ages are recomputed from absolute times (observed_at, resets_at,
-  generated_at), so reage() is idempotent and a re-aged meter satisfies the
+  one generated last is kept (an exact tie goes to the one whose canonical
+  JSON sorts last, so source order never decides).
+- reage() re-runs the merge from `_inputs` at the render clock, and ages are
+  recomputed from absolute times (observed_at, resets_at, generated_at), so
+  reage() is idempotent and a re-aged meter satisfies the
   contract's derived-field rules relative to `now`: expired exactly when
   resets_at <= now, and then carrying only its times; otherwise
   allowance_pct_per_hour = contract.allowance() (null without a reset) and
@@ -48,6 +52,7 @@ Rules (docs/specs/quota-service.md, "Several hosts"):
   whose last completed scan is older than 20 minutes, or that was never
   scanned (null age), is stale.
 """
+import json
 from datetime import datetime, timezone
 
 from .contract import MAX_FUTURE_SECONDS, allowance, exhausts, is_stale, parse_time
@@ -105,7 +110,14 @@ def refresh_host(host, now):
 
 
 def reage(view, now):
-    """The same view with every age measured against `now`."""
+    """The view as of `now`. A view made by merge() carries its inputs, so the
+    whole merge is decided again at `now`: which reading wins (one tied winner
+    may have expired meanwhile), which donor lends a burn (one may have gone
+    stale), which readings are too far ahead of the clock, and every age. A
+    view without inputs is only re-aged meter by meter."""
+    inputs = view.get("_inputs")
+    if inputs is not None:
+        return _build(inputs["snapshots"], [tuple(e) for e in inputs["errors"]], now)
     v = dict(view)
     v["now"] = format_time(now)
     v["meters"] = [refresh_meter(m, now) for m in view["meters"]]
@@ -129,42 +141,59 @@ def _pick_meters(readings, now):
     winners = {}
     for mid, group in by_id.items():
         group.sort(key=lambda m: m["host"])  # max() keeps the first of equals: the first name
-        best = max(group, key=lambda m: _rank(m, now))
-        best = dict(best, burn_host=best["host"] if best["burn_pct_per_hour"] is not None else None)
-        if best["burn_pct_per_hour"] is None:
-            # freshest other reading of the same window that has a burn and is
-            # not stale; equal ages go to the host whose name sorts first
-            donors = [m for m in group if m is not best and m["burn_pct_per_hour"] is not None
-                      and m["resets_at"] == best["resets_at"] and m["resets_at"] is not None
+        chosen = max(group, key=lambda m: _rank(m, now))
+        best = dict(chosen, burn_host=chosen["host"] if chosen["burn_pct_per_hour"] is not None else None)
+        resets = parse_time(best["resets_at"])
+        if best["burn_pct_per_hour"] is None and resets is not None:
+            # freshest other reading of the same window (same instant, however
+            # written) that has a burn and is not stale; equal ages go to the
+            # host whose name sorts first. The winner itself has no burn.
+            donors = [m for m in group if m["burn_pct_per_hour"] is not None
+                      and parse_time(m["resets_at"]) == resets
                       and not is_stale(parse_time(m["observed_at"]), now)]
             if donors:
                 d = max(donors, key=lambda m: parse_time(m["observed_at"]))
                 best.update(burn_pct_per_hour=d["burn_pct_per_hour"], burn_host=d["host"],
                             exhausts_before_reset=exhausts(
                                 best["used_percent"], d["burn_pct_per_hour"],
-                                parse_time(best["observed_at"]), parse_time(best["resets_at"]))
+                                parse_time(best["observed_at"]), resets)
                             if best["used_percent"] is not None else None)
         winners[mid] = best
     return winners
 
 
+def _canonical(snap):
+    return json.dumps(snap, sort_keys=True)
+
+
 def merge(snapshots, errors, now):
     """snapshots: validated quota-snapshot/1 dicts; errors: (spec, reason) pairs
-    for sources that failed; now: aware datetime. Returns the view."""
+    for sources that failed; now: aware datetime. Returns the view, which keeps
+    its inputs under `_inputs` so that reage() can decide again later."""
     by_host = {}
     for snap in snapshots:
         prev = by_host.get(snap["host"])
-        if prev is None or parse_time(snap["generated_at"]) > parse_time(prev["generated_at"]):
+        if prev is None:
             by_host[snap["host"]] = snap
+            continue
+        new_t, old_t = parse_time(snap["generated_at"]), parse_time(prev["generated_at"])
+        # the later generation wins; an exact tie is broken by content, not order
+        if new_t > old_t or (new_t == old_t and _canonical(snap) > _canonical(prev)):
+            by_host[snap["host"]] = snap
+    return _build([by_host[h] for h in sorted(by_host)], list(errors), now)
 
-    hosts, readings, seats, projects, incidents = [], [], [], [], []
-    for name, snap in by_host.items():
+
+def _build(snapshots, errors, now):
+    hosts, readings, dropped, seats, projects, incidents = [], [], [], [], [], []
+    for snap in snapshots:
+        name = snap["host"]
         host_errors = dict(snap["errors"])
         for m in snap["meters"]:
-            ahead = _seconds(parse_time(m["observed_at"]), now)
-            if ahead > MAX_FUTURE_SECONDS:
+            ahead = (parse_time(m["observed_at"]) - now).total_seconds()
+            if ahead > MAX_FUTURE_SECONDS:  # unrounded: 300.4 s ahead is not eligible
                 host_errors[f"meters.{m['id']}"] = (
-                    f"observed {ahead}s ahead of this frontend's clock; not used")
+                    f"observed {ahead:.0f}s ahead of this frontend's clock; not used")
+                dropped.append({"host": name, "id": m["id"], "provider": m["provider"]})
             else:
                 readings.append(dict(m, host=name))
         hosts.append({
@@ -183,15 +212,19 @@ def merge(snapshots, errors, now):
     meters = _pick_meters(readings, now)
     view = {
         "view": "quotawatch-view",
+        "now": format_time(now),
         "cached_share_scope": "host",
         "hosts": hosts,
         "failed": [{"source": spec, "reason": reason} for spec, reason in errors],
-        "meters": [meters[k] for k in sorted(meters)],
+        "meters": [refresh_meter(meters[k], now) for k in sorted(meters)],
+        "dropped": dropped,
         "seats": sorted(seats, key=lambda s: -s["cached_per_hour"]),
         "projects": sorted(projects, key=lambda p: -p["cached_per_hour"]),
         "incidents": incidents,
+        "_inputs": {"snapshots": snapshots, "errors": [list(e) for e in errors]},
     }
-    return reage(view, now)
+    view["hosts"] = [refresh_host(h, now) for h in hosts]
+    return view
 
 
 def utcnow():
