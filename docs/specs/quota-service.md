@@ -236,7 +236,7 @@ evidence.
 | `session` | string | session id of at most 64 characters from `[A-Za-z0-9._:@-]`; a Claude subagent is `parent/agent`, each part bounded the same way |
 | `provider`, `model` | string | `model` is at most 64 characters with no `/` |
 | `project` | string | first directory under the projects root; one path component, at most 64 characters |
-| `worktree` | string | last component of the working directory, at most 64 characters; empty when the session has none. The producer truncates a longer `project`, `worktree` or `model` to 64 and replaces a path separator with `_`; a seat whose session id does not fit is dropped and counted in `errors` |
+| `worktree` | string | last component of the working directory, at most 64 characters; empty when the session has none. A seat whose session id does not fit is dropped and counted in `errors["seats.dropped"]` |
 | `pane` | string \| null | tmux pane `%N` when known (`--panes`, or an incident recorded it) |
 | `live` | bool | a turn in the last 10 minutes |
 | `first`, `last` | TIME | first and last turn in the window |
@@ -245,6 +245,12 @@ evidence.
 | `avg_context` | int | tokens re-read per turn |
 | `cached_share` | number | 0–1, of this provider's cached tokens on this host in the window |
 | `incidents` | [string] | open tripwire conditions, each at most once: `turns`, `cached`, `context`, `broad` |
+
+**Long names.** A `project`, `worktree` or `model` has `/` and `\` replaced
+with `_`. If the result is longer than 64 characters the producer emits its
+first 55 characters, `~`, and the first 8 hexadecimal digits of the SHA-256
+of the whole name (UTF-8), so two long names that share a prefix stay
+distinct and the same name gets the same label on every host.
 
 **Project** — seats summed by `project` and `provider`: `project`, `provider`,
 `seats`, `live_seats`, `turns_per_hour`, `cached_per_hour`,
@@ -279,7 +285,8 @@ search root a `broad` incident names is a path and is never forwarded.
 - **Several hosts.** A frontend merging snapshots keeps, per meter id, the
   reading with the newest `observed_at`; on a tie a live reading beats an
   expired one, then the higher `used_percent`, then the later `resets_at`,
-  then the host whose name sorts first by code point, so every frontend picks the same
+  then the host whose name sorts first by code point, so every frontend
+  picks the same
   one. A reading observed more
   than 300 seconds ahead of the frontend's own clock is not eligible and is
   reported against its host, so one badly wrong clock cannot mask every other
@@ -291,7 +298,7 @@ search root a `broad` incident names is a path and is never forwarded.
   measurements one host made over its own history: when the winning reading
   has none, the frontend takes the burn from the freshest other reading of the
   same window (same id and `resets_at`) that has one, skipping readings whose
-  burn is null, says which host it came from, and
+  burn is null or that are stale, says which host it came from, and
   recomputes `exhausts_before_reset` with `contract.exhausts` from that burn
   and the winning reading's own percent and times.
   Seats, projects and incidents are concatenated with their host;
