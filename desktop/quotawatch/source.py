@@ -24,8 +24,9 @@ and stdin are read with no timeout: a read that blocks on a hung network
 mount cannot be interrupted from inside the process, and the systemd units'
 TimeoutStartSec is the documented backstop. A command's output is captured
 whole before the cap is checked. load_all runs at most MAX_WORKERS (8)
-sources at a time and refuses more than MAX_SOURCES (64), so a run with n
-sources takes at most ceil(n / 8) x timeout.
+sources at a time under one shared deadline (a source that waited for a
+worker gets only what is left) and refuses more than MAX_SOURCES (64), so a
+run takes about `timeout` however many sources it has.
 
 Every document goes through contract.validate_snapshot. Any failure raises
 SourceError(spec, reason) with a one-line reason.
@@ -100,13 +101,21 @@ def load(spec, timeout=20, *, runner=None, stdin=None):
 
 
 def load_all(specs, timeout=20, *, runner=None, stdin=None):
-    """Load specs concurrently, at most MAX_WORKERS at a time: (snapshots,
-    [(spec, reason)]) in spec order. Only SourceError is collected; anything
+    """Load specs concurrently, at most MAX_WORKERS at a time, all under one
+    deadline `timeout` seconds away: (snapshots, [(spec, reason)]) in spec order. Only SourceError is collected; anything
     else (a bug) propagates. More than MAX_SOURCES specs is TooManySources."""
     if len(specs) > MAX_SOURCES:
         raise TooManySources(f"at most {MAX_SOURCES} sources, got {len(specs)}")
+    deadline = time.monotonic() + timeout
+
+    def bounded(spec):  # a source that waited for a worker gets only the time that is left
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise SourceError(spec, f"timed out after {timeout:g}s (waiting for a worker)")
+        return load(spec, remaining, runner=runner, stdin=stdin)
+
     with ThreadPoolExecutor(max_workers=max(1, min(MAX_WORKERS, len(specs)))) as pool:
-        futures = [pool.submit(load, spec, timeout, runner=runner, stdin=stdin) for spec in specs]
+        futures = [pool.submit(bounded, spec) for spec in specs]
     snaps, errors = [], []
     for fut in futures:
         try:

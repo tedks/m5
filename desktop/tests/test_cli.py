@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import types
 import unittest
 from unittest import mock
@@ -132,6 +133,36 @@ class TestBleThroughLoader(unittest.TestCase):
         self.assertEqual((code, out), (1, ""))
         self.assertIn("ssh:x: exit 255", err)
         self.assertIn("no source could be read", err)
+
+
+class TestBleSendDeadline(unittest.TestCase):
+    """Council round 1: ble send --timeout bounds loading and the write together."""
+
+    def run_send(self, delay, timeout):
+        with open(A, "rb") as f:
+            body = f.read()
+
+        def runner(argv, t):
+            time.sleep(delay)
+            return 0, body, b""
+
+        calls = []
+        err = io.StringIO()
+        with mock.patch("quotawatch.ble.send", lambda data, address=None, timeout=20: calls.append(timeout)), \
+                contextlib.redirect_stderr(err):
+            code = cli.main(["ble", "send", "--source", "ssh:h", "--timeout", str(timeout)] + NOW,
+                            runner=runner, out=io.StringIO())
+        return code, calls, err.getvalue()
+
+    def test_write_gets_only_what_loading_left(self):
+        code, calls, _ = self.run_send(0.3, 1)
+        self.assertEqual(code, 0)
+        self.assertTrue(0.4 < calls[0] < 0.75, calls)
+
+    def test_loading_past_the_deadline_sends_nothing(self):
+        code, calls, err = self.run_send(0.6, 0.5)
+        self.assertEqual((code, calls), (1, []))
+        self.assertIn("timed out after 0.5s before sending", err)
 
 
 class TestOptionalModules(unittest.TestCase):

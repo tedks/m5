@@ -112,7 +112,11 @@ Each command takes repeatable `--source SPEC`; without it,
 | `file:PATH` or `PATH` | a saved snapshot |
 | `-` | a snapshot on standard input |
 
-Sources are fetched concurrently, each bounded by `--timeout` (default 20 s).
+Sources are fetched concurrently, at most 8 at a time (and at most 64 in
+all), under one `--timeout` deadline (default 20 s). Each source's document
+is capped at 8 MiB. A file or stdin source on a hung mount cannot be
+interrupted from inside quotawatch; under systemd, the unit's
+`TimeoutStartSec` ends such a run.
 A failing source does not hide the others: the bar marks it with `~` and the
 board names it with its reason.
 

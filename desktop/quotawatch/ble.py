@@ -29,6 +29,7 @@ import json
 import math
 import re
 import sys
+import time
 from datetime import datetime, timezone
 
 from . import contract
@@ -219,7 +220,7 @@ def _now():
     return datetime.now(timezone.utc)
 
 
-def _snapshot_lines(args):
+def _snapshot_lines(args, timeout=20):
     """Load every source through quotawatch.source, merge them, and make lines
     from the merged meters. A failed source is reported on stderr; the lines
     come from the rest. Every source failing is an error (exit 1)."""
@@ -228,9 +229,9 @@ def _snapshot_lines(args):
     if getattr(args, "source_pos", None) is not None:
         specs.insert(0, args.source_pos)
     now = getattr(args, "now", None) or _now()
-    # Each source is bounded at source.load's default 20 s and they load
-    # concurrently, so a run is about 20 s of loading plus the send's --timeout.
-    snaps, errors = source.load_all(specs or source.default_specs(), runner=getattr(args, "runner", None),
+    # Sources load concurrently under one deadline `timeout` seconds away.
+    snaps, errors = source.load_all(specs or source.default_specs(), timeout,
+                                    runner=getattr(args, "runner", None),
                                     stdin=getattr(args, "stdin", None) or sys.stdin)
     for spec, reason in errors:
         print(f"quotawatch ble: {spec}: {reason}", file=sys.stderr)
@@ -265,8 +266,13 @@ def _cmd_lines(args):
 
 @_reporting
 def _cmd_send(args):
-    wire = _snapshot_lines(args)
-    send(payload(wire), address=args.address, timeout=args.timeout)
+    # --timeout bounds the whole command: loading and the BLE write share one deadline.
+    deadline = time.monotonic() + args.timeout
+    wire = _snapshot_lines(args, timeout=args.timeout)
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise BleError(f"timed out after {args.timeout:g}s before sending (loading the sources)")
+    send(payload(wire), address=args.address, timeout=remaining)
     print(f"sent {len(wire)} line(s)", file=sys.stderr)
     return 0
 
@@ -300,7 +306,7 @@ def register(subparsers):
     _add_common(p)
     p.add_argument("source_pos", nargs="?", metavar="SOURCE", help="same as --source")
     p.add_argument("--address", help="device address; default: scan for the service UUID")
-    p.add_argument("--timeout", type=float, default=20, help="seconds for the whole send")
+    p.add_argument("--timeout", type=float, default=20, help="seconds for the whole command: loading the sources and the BLE write (default 20)")
     p.set_defaults(func=_cmd_send)
     return ble
 

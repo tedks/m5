@@ -269,5 +269,24 @@ class TestBounds(unittest.TestCase):
             source.load_all(["local"] * 65, runner=runner)
 
 
+    def test_one_deadline_for_all_sources(self):
+        seen = []
+
+        def runner(argv, timeout):
+            seen.append((time.monotonic(), timeout))
+            time.sleep(0.3)
+            return 0, GOOD, b""
+
+        start = time.monotonic()
+        snaps, errors = source.load_all(["local"] * 24, 0.5, runner=runner)
+        # batch 1 (8) at 0 s gets ~0.5 s, batch 2 at ~0.3 s gets what is left, batch 3 at ~0.6 s gets none
+        self.assertEqual(len(snaps), 16)
+        self.assertEqual(len(errors), 8)
+        self.assertTrue(all("waiting for a worker" in r for _, r in errors))
+        late = [t for at_, t in seen if at_ - start > 0.2]
+        self.assertTrue(late and all(t < 0.3 for t in late), seen)
+        self.assertLess(time.monotonic() - start, 1.0)
+
+
 if __name__ == "__main__":
     unittest.main()

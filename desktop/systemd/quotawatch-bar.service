@@ -9,8 +9,8 @@
 # - A source that hangs (ssh to a host that is down, a wedged token-usage):
 #   each command source runs under quotawatch's own --timeout (20 s, given
 #   explicitly below so the arithmetic is visible). Sources are fetched
-#   concurrently (8 at a time, at most 64), so a normal run with up to 8
-#   sources takes at most about 20 s plus rendering.
+#   concurrently (8 at a time, at most 64) under one shared 20 s deadline,
+#   so a normal run takes at most about 20 s plus rendering.
 #   TimeoutStartSec=45 is the backstop for anything quotawatch cannot bound
 #   itself (a file source on a hung network mount, a bug); systemd then kills
 #   the whole control group, ssh children included.
