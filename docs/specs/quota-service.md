@@ -126,7 +126,8 @@ scanned or its state cannot be read. Storing an observation is not a scan and
 does not reset it.
 
 `errors` keys name the part that failed by its top-level key, optionally
-followed by a detail: `posture`, `seats`, `incidents`, `meters.anthropic`
+followed by a detail: `posture`, `seats`, `incidents`, `store` (the scan
+failed; the snapshot was read from the store as it stood), `meters.anthropic`
 (a reader's source error), `meters.burn` (no calibration history),
 `seats.panes` (pane lookup failed). A part named in `errors` without a detail
 is empty or null because it failed, not because there was nothing to report.
@@ -148,7 +149,7 @@ store an observation take the lock.
 |---|---|---|
 | `id` | string | `provider.window[.scope…]`, lower-case `[a-z0-9_]` components. Known: `anthropic.five_hour`, `anthropic.seven_day`, `anthropic.seven_day.model.<name>`, `openai`, `openai.secondary`, `google.third_party` |
 | `provider` | string | first component: `anthropic`, `openai`, `google`, `github` |
-| `label` | string | at most 15 ASCII characters, e.g. `Claude 5h`, `Codex wk` |
+| `label` | string | at most 15 ASCII characters, `<provider name> <window>[ <scope>]`, e.g. `Claude 5h`, `Codex wk`, `Claude wk Fable` |
 | `window_minutes` | int \| null | 300, 10080, or null when the source does not say |
 | `used_percent` | number \| null | 0–100; null when `expired` |
 | `resets_at` | TIME \| null | |
@@ -160,6 +161,11 @@ store an observation take the lock.
 | `burn_pct_per_hour` | number \| null | measured rise between distinct readings of this window; null until an hour of readings exists |
 | `exhausts_before_reset` | bool \| null | from `burn_pct_per_hour`; null when unknown |
 | `source` | string | which reader or scraper |
+
+A meter id with more than two components is **scoped**: it is narrower than
+the account-wide window named by its first two components (a per-model weekly
+limit, for example). `openai` and `openai.secondary` are the two Codex
+windows, named as the store has always named them.
 
 **Seat** — one agent session with turns in the window.
 
@@ -183,7 +189,8 @@ store an observation take the lock.
 `uncached_per_hour`, `output_per_hour`, `cached_share`.
 
 **Incident** — `key`, `condition`, `phase` (`breach` \| `recovered`), `since`,
-`recovered` (TIME \| null), `session`, `project`, `model`, `pane`, `detail`.
+`recovered` (TIME \| null; never null when `phase` is `recovered`), `session`,
+`project`, `model`, `pane`, `detail`.
 
 ### Derived views (frontends compute these; they are not new data)
 
@@ -209,7 +216,11 @@ store an observation take the lock.
 The service rejects the whole document when: the schema is unknown; an id is
 malformed or its provider unknown; a percentage is not a finite number in
 0–100; `observed_at` is more than 5 minutes in the future or more than 24
-hours old; a `resets_at` is not after `observed_at`. An accepted meter
+hours old; a `resets_at` is not after `observed_at`; or a `window_minutes`
+contradicts an id that defines its own window (`anthropic.five_hour` is 300,
+`anthropic.seven_day` and its scoped meters 10080, `openai` 10080). For those
+ids null is accepted and stored as the defined value, because the service's
+provider-posture decision depends on these windows being what the id says. An accepted meter
 replaces the stored one only if its `observed_at` is newer, the rule every
 native reader already follows. Nothing but these fields is stored.
 
