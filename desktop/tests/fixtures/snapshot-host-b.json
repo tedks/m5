@@ -47,8 +47,8 @@
    "session": "66666666-6666-4666-8666-666666666666",
    "provider": "anthropic",
    "model": "claude-opus-5-5",
-   "project": "goals",
-   "worktree": "goals-train",
+   "project": "api",
+   "worktree": "api-train",
    "pane": "%12",
    "live": true,
    "first": "2026-11-28T07:02:11Z",
@@ -64,7 +64,7 @@
  ],
  "projects": [
   {
-   "project": "goals",
+   "project": "api",
    "provider": "anthropic",
    "seats": 1,
    "live_seats": 1,
