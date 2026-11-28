@@ -238,6 +238,9 @@ def _project_lines(view, multi, seat_limit=3, project_limit=12, only=None):
         groups.append(({"_unlisted": True, "project": project, "host": host, "provider": provider,
                         "turns_per_hour": sum(x.get("turns_per_hour") or 0 for x in mine),
                         "cached_per_hour": sum(x.get("cached_per_hour") or 0 for x in mine)}, mine))
+    # listed and '(unlisted)' rows compete on equal terms (an unlisted row's total
+    # is the sum of its seats) before the limit applies
+    groups.sort(key=lambda g: -(g[0].get("cached_per_hour") or 0))
     if only:
         seat_limit = project_limit = 0  # a filter shows every named project and all its seats
     shown, hidden = _limit(groups, project_limit, lambda g: any(s.get("incidents") for s in g[1]))

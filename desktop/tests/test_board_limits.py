@@ -117,6 +117,22 @@ class TestLargeHost(unittest.TestCase):
         everything = board.render(view, NOW, width=200, projects=0).splitlines()
         self.assertEqual(sum(l.startswith("(unlisted) ") for l in everything), 2)
 
+    def test_heavy_unlisted_project_competes_for_the_limit(self):
+        # council round 3: twelve listed projects plus one unlisted heavier than all of them
+        snap = copy.deepcopy(self.snap)
+        snap["projects"] = snap["projects"][:12]
+        snap["seats"] = [x for x in snap["seats"] if x["project"] in {p["project"] for p in snap["projects"]}]
+        heavy = dict(copy.deepcopy(snap["seats"][0]), session="huge-s0", project="huge",
+                     worktree="huge-main", cached_per_hour=10 ** 10, incidents=[])
+        snap["seats"].append(heavy)
+        view = merge([contract.validate_snapshot(snap, strict=True)], [], NOW)
+        lines = board.render(view, NOW, width=200).splitlines()
+        rows = [l for l in lines if l[:1] not in (" ", "…") and l.split()[0] not in ("PROJECT/SEAT",)]
+        projects = [l for l in rows if l.startswith(("p", "(unlisted)"))]
+        self.assertTrue(projects[0].startswith("(unlisted) huge "), projects[:2])
+        self.assertEqual(len(projects), 12)          # still the 12-row limit
+        self.assertIn("… 1 more projects", lines)      # the lightest listed one gives way
+
     def test_cli_flags(self):
         def run(*argv):
             out = io.StringIO()
