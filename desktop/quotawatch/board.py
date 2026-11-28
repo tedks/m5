@@ -1,9 +1,12 @@
 """The terminal budget view (docs/specs/quota-service.md, "The budget view").
 
-Sections: one header per host (store age, posture, the snapshot's own
-errors), failed sources, the meter table, projects with their seats beneath,
+Sections: one header per host (time since the last completed scan, posture),
+failed sources, the meter table, projects with their seats beneath,
 then incidents not shown on a seat (open ones whose session left the window,
-and those recovered in the last 24 hours).
+and those recovered in the last 24 hours). A part named in the snapshot's
+`errors` (top-level key, optional detail: `meters.anthropic`, `seats.panes`)
+is shown as "PART unavailable: reason" in the section it empties; parts with
+no section of their own are listed under the host header.
 
 render() never raises on null fields, clips every line to `width`
 characters, and emits ANSI colour only when color=True (whole lines: red for
@@ -11,7 +14,7 @@ characters, and emits ANSI colour only when color=True (whole lines: red for
 expired or stale meters).
 """
 from . import merge
-from .bar import duration
+from .bar import duration, percent
 from .contract import parse_time
 
 DASH = "–"
@@ -49,21 +52,43 @@ def _fit(text, n):
     return text[:n].ljust(n)
 
 
+SECTIONS = ("meters", "seats", "incidents")  # error parts shown in their own section
+
+
+def _top(part):
+    return part.split(".", 1)[0]
+
+
+def _unavailable(view, top, multi):
+    """'part unavailable: reason' for every host error whose top-level key is `top`."""
+    lines = []
+    for h in view["hosts"]:
+        for part, reason in sorted((h.get("errors") or {}).items()):
+            if _top(part) == top:
+                row = f"  {part} unavailable: {reason}"
+                lines.append((row + (f"  @{h.get('host')}" if multi else ""), "yellow"))
+    return lines
+
+
 def _host_lines(h):
     age = duration(h.get("store_age_seconds"))
-    store = f"store {age} old" if age else "store age unknown"
+    store = f"last scan {age} ago" if age else "never scanned"
     if h.get("scanned") is False:
-        store += " (not rescanned)"
+        store += " (read without scanning)"
+    errors = h.get("errors") or {}
     p = h.get("posture")
-    if isinstance(p, dict):
+    if "posture" in errors:
+        posture = f"posture unavailable: {errors['posture']}"
+    elif isinstance(p, dict):
         posture = f"prefer {p.get('provider') or '?'}"
         if p.get("reason"):
             posture += f" ({p.get('reason')})"
     else:
         posture = "posture unavailable"
     lines = [(f"{h.get('host')} · {store} · {posture}", "yellow" if h.get("store_stale") else None)]
-    for part, reason in sorted((h.get("errors") or {}).items()):
-        lines.append((f"  error {part}: {reason}", "yellow"))
+    for part, reason in sorted(errors.items()):
+        if part != "posture" and _top(part) not in SECTIONS:
+            lines.append((f"  {part} unavailable: {reason}", "yellow"))
     return lines
 
 
@@ -81,7 +106,7 @@ def _meter_lines(view, multi):
         if multi:
             flags.append(f"via {m.get('host')}")
         row = (f"{_fit(m.get('label') or m.get('id') or '?', 15)} "
-               f"{_num(used, '.0f') + '%' if used is not None else DASH:>5} "
+               f"{DASH if used is None else percent(used):>5} "
                f"{_num(m.get('allowance_pct_per_hour'), '.1f'):>7} "
                f"{_num(m.get('burn_pct_per_hour'), '.1f'):>7} "
                f"{duration(m.get('seconds_to_reset')) or DASH:>8} "
@@ -106,9 +131,6 @@ def _row(name, pane, model, turns, cached, ctx, share):
 
 def _seat_name(seat):
     name = seat.get("worktree") or "?"
-    prefix = f"{seat.get('project')}-"
-    if name.startswith(prefix) and len(name) > len(prefix):
-        name = name[len(prefix):]
     session = seat.get("session") or ""
     if "/" in session:
         name += "/" + session.split("/", 1)[1]
@@ -167,7 +189,7 @@ def _incident_lines(view, now, multi):
         if multi:
             row += f"  @{i.get('host')}"
         rows.append((row, style))
-    return [("INCIDENTS", None)] + rows if rows else []
+    return rows
 
 
 def _ago(now, t):
@@ -185,11 +207,14 @@ def render(view, now, width=120, color=False):
         lines.append((f"{f.get('source')} · FAILED: {f.get('reason')}", "red"))
     if not view["hosts"] and not view["failed"]:
         lines.append(("no sources", "yellow"))
-    if view["meters"]:
-        lines += _meter_lines(view, multi)
-    if view["projects"] or view["seats"]:
-        lines += _project_lines(view, multi)
-    lines += _incident_lines(view, now, multi)
+    missing = {top: _unavailable(view, top, multi) for top in SECTIONS}
+    if view["meters"] or missing["meters"]:
+        lines += _meter_lines(view, multi) + missing["meters"]
+    if view["projects"] or view["seats"] or missing["seats"]:
+        lines += _project_lines(view, multi) + missing["seats"]
+    incidents = _incident_lines(view, now, multi)
+    if incidents or missing["incidents"]:
+        lines += [("INCIDENTS", None)] + incidents + missing["incidents"]
     width = max(1, int(width))
     out = []
     for text, style in lines:

@@ -32,8 +32,8 @@ class TestMerge(unittest.TestCase):
         self.assertEqual({s["host"] for s in v["seats"]}, {"agenthost-a", "agenthost-b"})
         cached = [s["cached_per_hour"] for s in v["seats"]]
         self.assertEqual(cached, sorted(cached, reverse=True))
-        goals = [s for s in v["seats"] if s["project"] == "goals"][0]
-        self.assertEqual(goals["cached_share"], 1.0)  # per host, not re-normalised
+        api = [s for s in v["seats"] if s["project"] == "api"][0]
+        self.assertEqual(api["cached_share"], 1.0)  # per host, not re-normalised
         self.assertEqual(v["cached_share_scope"], "host")
 
     def test_failed_host_is_reported(self):

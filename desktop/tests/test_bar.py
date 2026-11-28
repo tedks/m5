@@ -99,6 +99,12 @@ class TestBlock(unittest.TestCase):
         self.assertEqual(b["short_text"], "C 5h 42% !2")
 
 
+class TestRounding(unittest.TestCase):
+    def test_half_up_like_ble(self):
+        self.assertEqual([bar.percent(x) for x in (0, 0.5, 1.5, 2.5, 74.49, 90.5, 100)],
+                         ["0%", "1%", "2%", "3%", "74%", "91%", "100%"])
+
+
 class TestWrite(unittest.TestCase):
     def test_atomic_private_write(self):
         with tempfile.TemporaryDirectory() as d:

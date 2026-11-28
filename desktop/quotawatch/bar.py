@@ -8,6 +8,7 @@ expired and at most 6 hours old. Per-model scoped meters (more than two id
 components) take part only by being strictly tighter; on a tie the
 account-wide window is shown. The window name is the meter label minus its
 first word ("Claude 5h" -> "5h"), else derived from window_minutes.
+Percents round half up (90.5 -> 91), like the BLE lines.
 
 `?` replaces the reading when every meter of a provider is expired or stale.
 `!N` counts open (phase breach) incidents. `~` means some host's store is
@@ -18,6 +19,7 @@ The text is ASCII apart from the middle dot, has no quotes or backslashes,
 and is at most MAX_LEN characters: durations are dropped first, then the
 providers are cut.
 """
+import math
 import os
 import tempfile
 
@@ -41,6 +43,11 @@ def duration(seconds):
     if s < 86400:
         return f"{s // 3600}h{s % 3600 // 60:02d}m"
     return f"{s // 86400}d{s % 86400 // 3600:02d}h"
+
+
+def percent(used):
+    """Whole percent rounded half up (the BLE lines use the same rule), e.g. 90.5 -> '91%'."""
+    return f"{math.floor(used + 0.5)}%"
 
 
 def _window(m):
@@ -72,7 +79,7 @@ def _parts(view):
         if t is None:
             parts.append((f"{letter} ?", None, None))
             continue
-        head = " ".join(x for x in (letter, _window(t), f"{t['used_percent']:.0f}%") if x)
+        head = " ".join(x for x in (letter, _window(t), percent(t['used_percent'])) if x)
         parts.append((head, duration(t.get("seconds_to_reset")), t["used_percent"]))
     return parts
 

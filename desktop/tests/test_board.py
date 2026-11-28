@@ -1,7 +1,8 @@
+import copy
 import unittest
 
 from helpers import A, B, NULLS, at, fixture
-from quotawatch import board
+from quotawatch import board, contract
 from quotawatch.merge import merge
 
 NOW = at("2026-11-28T08:00:00Z")
@@ -21,7 +22,7 @@ class TestBoard(unittest.TestCase):
 
     def test_header(self):
         self.assertEqual(self.text.splitlines()[0],
-                         "agenthost-a · store 4s old · prefer openai (Anthropic is gated; OpenAI remains available)")
+                         "agenthost-a · last scan 4s ago · prefer openai (Anthropic is gated; OpenAI remains available)")
 
     def test_meter_rows(self):
         self.assertEqual(line(self.text, "METER"), "METER            USED  LEFT/h  BURN/h   RESETS   SEEN")
@@ -34,15 +35,15 @@ class TestBoard(unittest.TestCase):
 
     def test_projects_and_seats(self):
         lines = self.text.splitlines()
-        i = lines.index(line(self.text, "chaos "))
+        i = lines.index(line(self.text, "webapp "))
         self.assertIn("anthropic", lines[i])
         self.assertIn("71.2M", lines[i])
         self.assertTrue(lines[i].endswith("64%"))
         seat = lines[i + 1]
-        for part in ("  speech-lane-a ", "%212", "opus-5-5", "310", "58.0M", "190k", "52%", "! turns cached"):
+        for part in ("  webapp-lane-a ", "%212", "opus-5-5", "310", "58.0M", "190k", "52%", "! turns cached"):
             self.assertIn(part, seat)
-        self.assertIn("speech-lane-a/agent-a1", lines[i + 2])
-        self.assertTrue(line(self.text, "  dev-env-refresh").endswith("(idle)"))
+        self.assertIn("webapp-lane-a/agent-a1", lines[i + 2])
+        self.assertTrue(line(self.text, "  device-env").endswith("(idle)"))
 
     def test_recovered_incident_in_last_24h(self):
         self.assertIn("recovered 8h40m ago", line(self.text, "  context"))
@@ -53,24 +54,45 @@ class TestBoard(unittest.TestCase):
         self.assertNotIn("\x1b", self.text)
         coloured = board.render(merge([self.a], [], NOW), NOW, color=True)
         self.assertIn("\x1b[31mClaude 5h", coloured)
-        self.assertIn("\x1b[2m  dev-env-refresh", coloured)
+        self.assertIn("\x1b[2m  device-env", coloured)
 
     def test_merged_names_hosts_and_failures(self):
         v = merge([self.a, fixture(B)], [("ssh:agenthost-c", "timed out after 20s")], NOW)
-        text = board.render(v, NOW)
-        self.assertIn("agenthost-b · store 45m old (not rescanned) · posture unavailable", text)
-        self.assertIn("  error posture: anthropic.five_hour quota meter unavailable", text)
+        text = board.render(v, NOW, width=200)
+        self.assertIn("agenthost-b · last scan 45m ago (read without scanning) · "
+                      "posture unavailable: anthropic.five_hour quota meter unavailable", text)
         self.assertIn("ssh:agenthost-c · FAILED: timed out after 20s", text)
         self.assertTrue(line(text, "Claude wk  ").endswith("via agenthost-b"))
-        self.assertTrue(line(text, "goals@agenthost-b"))
+        self.assertTrue(line(text, "api@agenthost-b"))
 
     def test_null_heavy_snapshot(self):
         text = board.render(merge([fixture(NULLS)], [], NOW), NOW)
-        self.assertIn("nullhost · store age unknown (not rescanned) · posture unavailable", text)
-        self.assertIn("  error seats: partial", text)
+        self.assertIn("nullhost · never scanned (read without scanning) · "
+                      "posture unavailable: token-usage posture failed", text)
+        self.assertIn("  seats unavailable: partial", text)
         self.assertTrue(line(text, "Actions").startswith("Actions           40%       –       –        –  1h00m"))
         self.assertIn("(unlisted)", text)  # a seat whose project is not listed is still shown
         self.assertIn("  broad    ?", text)  # open incident with no session or project
+
+    def test_failed_parts_shown_in_their_section(self):
+        snap = copy.deepcopy(self.a)
+        snap.update(seats=[], projects=[], incidents=[], errors={
+            "meters.anthropic": "transcripts unreadable", "meters.burn": "no calibration history",
+            "seats": "scan failed", "incidents": "tripwire state unreadable", "config": "odd"})
+        text = board.render(merge([contract.validate_snapshot(snap)], [], NOW), NOW).splitlines()
+        meters_end = text.index("PROJECT/SEAT              PANE  MODEL        TURNS/h CACHED/h   CTX SHARE")
+        self.assertEqual(text[meters_end - 2:meters_end],
+                         ["  meters.anthropic unavailable: transcripts unreadable",
+                          "  meters.burn unavailable: no calibration history"])
+        self.assertEqual(text[meters_end + 1], "  seats unavailable: scan failed")
+        self.assertEqual(text[-2:], ["INCIDENTS", "  incidents unavailable: tripwire state unreadable"])
+        self.assertEqual(text[1], "  config unavailable: odd")  # unknown parts stay under the header
+
+    def test_used_rounds_half_up(self):
+        snap = copy.deepcopy(self.a)
+        snap["meters"][0]["used_percent"] = 90.5
+        text = board.render(merge([contract.validate_snapshot(snap)], [], NOW), NOW)
+        self.assertIn("Claude 5h         91%", text)
 
     def test_all_failed(self):
         text = board.render(merge([], [("local", "exit 127: token-usage: not found")], NOW), NOW)

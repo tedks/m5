@@ -99,12 +99,14 @@ Reading the segment, e.g. `C 5h 91% 2h00m · X wk 15% 5d18h · G 3p 100% 3d13h !
 
 - one entry per provider: C Anthropic, X OpenAI, G Google (GitHub is not
   shown); the tightest window that is neither expired nor older than 6 hours,
-  its used percent and the time to its reset. A per-model limit appears only
+  its used percent (rounded half up, like the M5's BLE lines) and the time
+  to its reset. A per-model limit appears only
   when it is tighter than the account-wide ones.
 - `?` instead of a reading: every meter of that provider is expired or stale.
 - `!N`: N open tripwire incidents.
-- `~`: a host's store is older than 20 minutes (or of unknown age), or a
-  source failed.
+- `~`: a host's last completed scan (`store.age_seconds`) is more than 20
+  minutes old or it has never been scanned, or a source failed. An idle host
+  whose scan timer runs reads as fresh.
 
 At most 60 characters (durations are dropped first). People who wrap
 i3status's output can use `quotawatch.bar.i3bar_block`, which adds
@@ -113,13 +115,17 @@ shown meter).
 
 ## The board
 
-`board` renders the spec's budget view: a header per host (store age,
-posture, the snapshot's own errors), the meter table (USED, LEFT/h = percent
+`board` renders the spec's budget view: a header per host (time since the
+last completed scan, or "never scanned"; the posture), the meter table (USED, LEFT/h = percent
 that can be spent per hour and still reach the reset, BURN/h = measured,
 RESETS, SEEN = age of the reading, and flags), then projects with their
 seats (pane, model, turns/h, cached tokens/h, average context, share, open
 tripwire conditions, `(idle)` for seats without a turn in 10 minutes), then
-incidents not already shown on a seat. Colour only on a terminal, and not
+incidents not already shown on a seat. A part the snapshot names in
+`errors` is shown as `PART unavailable: reason` in its own section
+(`meters.*` under the meter table, `seats*` under the projects, `incidents`
+under INCIDENTS, `posture` in the header), so an empty section is never
+mistaken for "nothing to report". Colour only on a terminal, and not
 when `NO_COLOR` is set.
 
 ## Exit codes
