@@ -233,10 +233,10 @@ evidence.
 
 | key | type | meaning |
 |---|---|---|
-| `session` | string | session id; a Claude subagent is `parent/agent` |
-| `provider`, `model` | string | `model` is at most 64 characters with no `/` |
+| `session` | string | session id of at most 64 characters from `[A-Za-z0-9._:@-]`; a Claude subagent is `parent/agent`, each part bounded the same way |
+| `provider`, `model` | string | `model` is 1 to 64 characters; see "Names the producer has to change" |
 | `project` | string | first directory under the projects root; one path component, at most 64 characters |
-| `worktree` | string | last component of the working directory, at most 64 characters; empty when the session has none |
+| `worktree` | string | last component of the working directory, at most 64 characters; empty when the session has none. A seat whose session id does not fit is dropped and counted in `errors["seats.dropped"]` |
 | `pane` | string \| null | tmux pane `%N` when known (`--panes`, or an incident recorded it) |
 | `live` | bool | a turn in the last 10 minutes |
 | `first`, `last` | TIME | first and last turn in the window |
@@ -245,6 +245,23 @@ evidence.
 | `avg_context` | int | tokens re-read per turn |
 | `cached_share` | number | 0–1, of this provider's cached tokens on this host in the window |
 | `incidents` | [string] | open tripwire conditions, each at most once: `turns`, `cached`, `context`, `broad` |
+
+**Names the producer has to change.** In a `project`, `worktree` or `model`
+the producer replaces with `_` each `/`, `\`, `~`, code point U+0000 to
+U+001F, U+007F, and each byte that is not valid UTF-8. If that changed the
+name, or the result is longer than 64 characters, the label is the first 55
+characters of the result, `~`, and the first 8 hexadecimal digits, in lower
+case, of the SHA-256 of the original name. The hash input is the original
+name's UTF-8 encoding (for a model, the decoded string the harness reported;
+for a directory name that is not valid UTF-8, its bytes on disk). A name that
+needed no change is emitted as it is. Because `~` is always replaced, it
+appears in a label only before that hash, and the validator rejects any other
+use: a generated label can never equal an unchanged name, and the same name
+gets the same label on every host. Two names that differ only in a replaced
+character, or only past a long shared prefix, get different labels unless
+their 32-bit hash prefixes collide, which is unlikely and not impossible; a
+consumer that needs certainty about project identity should not rely on
+labels.
 
 **Project** — seats summed by `project` and `provider`: `project`, `provider`,
 `seats`, `live_seats`, `turns_per_hour`, `cached_per_hour`,
@@ -264,7 +281,8 @@ condition, or null:
 | `context` | `avg ctx 127.8k-387.5k>100.0k for 30m` (the range may be one value) |
 | `broad` | `broad searches/60m 5>3` |
 
-The producer emits null for anything else the tripwire recorded there. The
+A number in any of these may carry `k`, `M` or `B`. The producer emits null
+for anything else the tripwire recorded there. The
 search root a `broad` incident names is a path and is never forwarded.
 
 ### Derived views (frontends compute these; they are not new data)
@@ -279,7 +297,8 @@ search root a `broad` incident names is a path and is never forwarded.
 - **Several hosts.** A frontend merging snapshots keeps, per meter id, the
   reading with the newest `observed_at`; on a tie a live reading beats an
   expired one, then the higher `used_percent`, then the later `resets_at`,
-  then the host whose name sorts first, so every frontend picks the same
+  then the host whose name sorts first by code point, so every frontend
+  picks the same
   one. A reading observed more
   than 300 seconds ahead of the frontend's own clock is not eligible and is
   reported against its host, so one badly wrong clock cannot mask every other
@@ -290,7 +309,8 @@ search root a `broad` incident names is a path and is never forwarded.
   `burn_pct_per_hour` and `exhausts_before_reset` are
   measurements one host made over its own history: when the winning reading
   has none, the frontend takes the burn from the freshest other reading of the
-  same window (same id and `resets_at`), says which host it came from, and
+  same window (same id and `resets_at`) that has one, skipping readings whose
+  burn is null or that are stale, says which host it came from, and
   recomputes `exhausts_before_reset` with `contract.exhausts` from that burn
   and the winning reading's own percent and times.
   Seats, projects and incidents are concatenated with their host;

@@ -125,6 +125,35 @@ class TestMerge(unittest.TestCase):
         self.assertEqual((m["host"], m["burn_host"], m["burn_pct_per_hour"], m["exhausts_before_reset"]),
                          ("agenthost-b", "agenthost-a", 0.387, True))
 
+    def test_three_hosts_donor_skips_the_middle_reading_without_burn(self):
+        week = self.a["meters"][1]  # anthropic.seven_day, burn 0.3, observed 07:57
+        winner = meter(week, used_percent=64.0, observed_at="2026-11-28T07:59:00Z", burn_pct_per_hour=None)
+        middle = meter(week, used_percent=63.0, observed_at="2026-11-28T07:58:00Z", burn_pct_per_hour=None)
+        oldest = meter(week, used_percent=62.0, burn_pct_per_hour=0.25)
+        snaps = [with_meters(dict(self.b, host=h), [m])
+                 for h, m in (("h1", winner), ("h2", middle), ("h3", oldest))]
+        for order in (snaps, snaps[::-1], [snaps[1], snaps[0], snaps[2]]):
+            m = by_id(merge(order, [], self.now))["anthropic.seven_day"]
+            self.assertEqual((m["host"], m["burn_host"], m["burn_pct_per_hour"]), ("h1", "h3", 0.25))
+
+    def test_stale_reading_is_not_a_burn_donor(self):
+        week = self.a["meters"][1]
+        fresh = meter(week, used_percent=63.0, observed_at="2026-11-28T07:59:00Z", burn_pct_per_hour=None)
+        old = meter(week, used_percent=55.0, observed_at="2026-11-28T01:00:00Z", burn_pct_per_hour=0.3)
+        snaps = [with_meters(dict(self.b, host="new"), [fresh]), with_meters(dict(self.b, host="old"), [old])]
+        m = by_id(merge(snaps, [], self.now))["anthropic.seven_day"]  # old is 7 h 0 m 30 s old
+        self.assertEqual((m["host"], m["burn_pct_per_hour"], m["burn_host"], m["exhausts_before_reset"]),
+                         ("new", None, None, None))
+        # five hours old it would still be eligible
+        old5 = meter(old, observed_at="2026-11-28T03:00:00Z")
+        snaps[1] = with_meters(dict(self.b, host="old"), [old5])
+        self.assertEqual(by_id(merge(snaps, [], self.now))["anthropic.seven_day"]["burn_host"], "old")
+
+    def test_host_tie_by_code_point(self):
+        five = self.a["meters"][0]
+        # 'B' (66) sorts before 'a' (97) by code point, though not case-insensitively
+        self.assertEqual(self.winner(self.two("a-host", five, "B-host", five)), "B-host")
+
     def test_reading_from_the_future_is_not_eligible_and_is_reported(self):
         # host b's clock runs 400 s ahead: its weekly reading must not mask host a's
         week = self.a["meters"][1]
