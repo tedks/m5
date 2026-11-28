@@ -212,6 +212,23 @@ under INCIDENTS, `posture` in the header), so an empty section is never
 mistaken for "nothing to report". Colour only on a terminal, and not
 when `NO_COLOR` is set.
 
+Under each host header a line gives, per provider, live seats / seats and
+cached tokens per hour on that host. LEFT/h is the contract's allowance,
+which never spreads the percent left over less than 5% of the window; when
+that floor is in effect (the last 8.4 h of a weekly window) the value gets a
+`*` and a footnote gives the plain division, e.g.
+`* allowance floored: 43% left over 7.1h (6.1/h), Claude wk`.
+
+A busy host has far more seats than a glance can take, so the board is
+limited by default: the top 12 projects by cached tokens (`--projects N`)
+and, per project, its top 3 seats (`--seats N`), each followed by
+`… N more seats (M live)` or `… N more projects`. Sub-agent seats
+(`parent/agent`) are indented under their parent, labelled by the agent
+part, and limited the same way per parent. A seat with an open incident,
+its parent, and its project are never hidden. `--project NAME`
+(repeatable) shows only those projects, with all their seats and only
+their incidents. `0` means no limit.
+
 ## Exit codes
 
 `snapshot` and `board` exit 1 when every source failed (after printing what

@@ -43,6 +43,16 @@ def _positive(value):
     return v
 
 
+def _count(value):
+    try:
+        v = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("expected a whole number") from None
+    if v < 0:
+        raise argparse.ArgumentTypeError("must be >= 0")
+    return v
+
+
 def build_parser():
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--source", action="append", metavar="SPEC",
@@ -61,6 +71,12 @@ def build_parser():
     p.set_defaults(func=cmd_bar)
     p = sub.add_parser("board", parents=[common], help="the terminal budget view")
     p.add_argument("--watch", type=_positive, metavar="SECONDS", help="redraw every SECONDS")
+    p.add_argument("--seats", type=_count, default=3, metavar="N",
+                   help="seats per project, and sub-agents per seat (default 3; 0 = all)")
+    p.add_argument("--projects", type=_count, default=12, metavar="N",
+                   help="project rows (default 12; 0 = all)")
+    p.add_argument("--project", action="append", metavar="NAME",
+                   help="only this project, with all its seats (repeatable)")
     p.set_defaults(func=cmd_board)
 
     for name in OPTIONAL:
@@ -118,7 +134,8 @@ def cmd_board(args):
         view, now, ok = gather(args)
         tty = args.out.isatty()
         width = shutil.get_terminal_size((120, 24)).columns if tty else 120
-        text = board.render(view, now, width=width, color=tty and "NO_COLOR" not in os.environ)
+        text = board.render(view, now, width=width, color=tty and "NO_COLOR" not in os.environ,
+                            seats=args.seats, projects=args.projects, only=args.project)
         if args.watch and tty:
             args.out.write("\x1b[H\x1b[2J")
         args.out.write(text + "\n")

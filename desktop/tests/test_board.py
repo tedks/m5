@@ -20,6 +20,12 @@ class TestBoard(unittest.TestCase):
         self.a = fixture(A)
         self.text = board.render(merge([self.a], [], NOW), NOW)
 
+    def test_header_totals(self):
+        self.assertEqual(self.text.splitlines()[1],
+                         "  anthropic 4/4 live, 111.5M cached/h · openai 0/1 live, 22.0M cached/h")
+        merged = board.render(merge([self.a, fixture(B)], [], NOW), NOW).splitlines()
+        self.assertEqual(merged[3], "  anthropic 1/1 live, 18.0M cached/h")  # under agenthost-b
+
     def test_header(self):
         self.assertEqual(self.text.splitlines()[0],
                          "agenthost-a · last scan 4s ago · prefer openai (Anthropic is gated; OpenAI remains available)"
@@ -43,7 +49,7 @@ class TestBoard(unittest.TestCase):
         seat = lines[i + 1]
         for part in ("  lane-a ", "%212", "opus-5-5", "310", "58.0M", "190k", "52%", "! turns cached"):
             self.assertIn(part, seat)
-        self.assertIn("  lane-a/agent-a1b2", lines[i + 2])
+        self.assertTrue(lines[i + 2].startswith("    agent-a1b2      "))  # under its parent
         self.assertTrue(line(self.text, "  env ").endswith("(idle)"))
 
     def test_recovered_incident_in_last_24h(self):
@@ -88,6 +94,19 @@ class TestBoard(unittest.TestCase):
         header = board.render(merge([contract.validate_snapshot(snap)], [], NOW), NOW, width=300).splitlines()[0]
         self.assertTrue(header.endswith("· gated anthropic (stale evidence)"), header)
         self.assertNotIn("stale evidence", self.text)
+
+    def test_allowance_floor_marked(self):
+        # 43% left with 7.1 h to go on a weekly window: the floor is 5% of 168 h = 8.4 h
+        meters = [dict(m, used_percent=57.0, resets_at="2026-11-28T15:06:00Z")
+                  if m["id"] == "anthropic.seven_day" else m for m in self.a["meters"]]
+        text = board.render(merge([with_meters(self.a, meters)], [], NOW), NOW, width=200)
+        self.assertEqual(line(text, "Claude wk  "), "Claude wk         57%    5.1*     0.3    7h06m     3m")
+        self.assertIn("* allowance floored: 43% left over 7.1h (6.1/h), Claude wk", text)
+        lines = text.splitlines()
+        self.assertEqual(lines.index("* allowance floored: 43% left over 7.1h (6.1/h), Claude wk"),
+                         lines.index(line(text, "Codex 5h")) + 1)  # right after the meter table
+        self.assertNotIn("*", line(text, "Claude 5h"))  # 2 h left of 5 h: above its 15 min floor
+        self.assertNotIn("floored", self.text)
 
     def test_null_heavy_snapshot(self):
         text = board.render(merge([fixture(NULLS)], [], NOW), NOW)

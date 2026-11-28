@@ -1,12 +1,20 @@
 """The terminal budget view (docs/specs/quota-service.md, "The budget view").
 
-Sections: one header per host (time since the last completed scan, posture),
-failed sources, the meter table, projects with their seats beneath,
+Sections: one header per host (time since the last completed scan, posture,
+then per provider live seats / seats and cached tokens per hour), failed
+sources, the meter table (LEFT/h marked `*` with a footnote when
+contract.allowance's floor is in effect), projects with their seats beneath,
 then incidents not shown on a seat (open ones whose session left the window,
 and those recovered in the last 24 hours). A part named in the snapshot's
 `errors` (top-level key, optional detail: `meters.anthropic`, `seats.panes`)
 is shown as "PART unavailable: reason" in the section it empties; parts with
 no section of their own are listed under the host header.
+
+Limits keep a large host glanceable: by default the top 12 projects by
+cached tokens and, per project, its top 3 seats, each followed by a count of
+what was left out; sub-agents sit indented under their parent seat, limited
+the same way. A seat with an open incident (or a parent of one) and a
+project holding one are always shown.
 
 render() never raises on null fields, clips every line to `width`
 characters, and emits ANSI colour only when color=True (whole lines: red for
@@ -15,7 +23,7 @@ expired or stale meters).
 """
 from . import merge
 from .bar import duration, percent
-from .contract import parse_time
+from .contract import ALLOWANCE_FLOOR, parse_time
 
 DASH = "–"
 STYLES = {"red": "\x1b[31m", "yellow": "\x1b[33m", "dim": "\x1b[2m"}
@@ -71,7 +79,7 @@ def _unavailable(view, top, multi):
     return lines
 
 
-def _host_lines(h):
+def _host_lines(h, totals=()):
     age = duration(h.get("store_age_seconds"))
     store = f"last scan {age} ago" if age else "never scanned"
     if h.get("scanned") is False:
@@ -94,6 +102,8 @@ def _host_lines(h):
     else:
         posture = "posture unavailable"
     lines = [(f"{h.get('host')} · {store} · {posture}", "yellow" if h.get("store_stale") else None)]
+    if totals:
+        lines.append(("  " + " · ".join(totals), None))
     for part, reason in sorted(errors.items()):
         if part != "posture" and _top(part) not in SECTIONS:
             lines.append((f"  {part} unavailable: {reason}", "yellow"))
@@ -102,6 +112,7 @@ def _host_lines(h):
 
 def _meter_lines(view, multi):
     lines = [(f"{'METER':<15} {'USED':>5} {'LEFT/h':>7} {'BURN/h':>7} {'RESETS':>8} {'SEEN':>6}", None)]
+    notes = []
     for m in view["meters"]:
         used = m.get("used_percent")
         flags = []
@@ -115,9 +126,15 @@ def _meter_lines(view, multi):
             flags.append(f"burn from {m['burn_host']}")
         if multi:
             flags.append(f"via {m.get('host')}")
+        left = _num(m.get("allowance_pct_per_hour"), ".1f")
+        if _floored(m):
+            left += "*"
+            hours = m["seconds_to_reset"] / 3600
+            notes.append((f"* allowance floored: {percent(100 - used)} left over {hours:.1f}h "
+                          f"({(100 - used) / hours:.1f}/h), {m.get('label') or m.get('id')}", None))
         row = (f"{_fit(m.get('label') or m.get('id') or '?', 15)} "
                f"{DASH if used is None else percent(used):>5} "
-               f"{_num(m.get('allowance_pct_per_hour'), '.1f'):>7} "
+               f"{left:>7} "
                f"{_num(m.get('burn_pct_per_hour'), '.1f'):>7} "
                f"{duration(m.get('seconds_to_reset')) or DASH:>8} "
                f"{duration(m.get('age_seconds')) or DASH:>6}")
@@ -132,7 +149,19 @@ def _meter_lines(view, multi):
         else:
             style = None
         lines.append((row.rstrip(), style))
-    return lines
+    return lines + notes
+
+
+def _floored(m):
+    """True when contract.allowance spread the percent left over its floor
+    (ALLOWANCE_FLOOR of the window, one minute when the window is unknown)
+    rather than over the real time to reset, so LEFT/h understates it."""
+    left, used = m.get("seconds_to_reset"), m.get("used_percent")
+    if m.get("expired") or left is None or used is None or left <= 0 or used >= 100:
+        return False
+    window = m.get("window_minutes")
+    floor = ALLOWANCE_FLOOR * window * 60 if window else 60
+    return left < floor
 
 
 def _row(name, pane, model, turns, cached, ctx, share):
@@ -142,7 +171,8 @@ def _row(name, pane, model, turns, cached, ctx, share):
 def _seat_name(seat):
     """The worktree minus a '<project>-' prefix ('webapp-lane-a' -> 'lane-a').
     A worktree equal to the project, 'master', 'main', or one that would be
-    left empty renders as itself; a subagent adds '/<agent>'."""
+    left empty renders as itself; a sub-agent shown without its parent adds
+    '/<agent>'."""
     name = seat.get("worktree") or "?"
     prefix = f"{seat.get('project')}-"
     if name.startswith(prefix) and len(name) > len(prefix):
@@ -153,44 +183,102 @@ def _seat_name(seat):
     return name
 
 
-def _project_lines(view, multi):
+def _seat_row(s, label):
+    row = _row(label, s.get("pane") or "", _model(s.get("model")),
+               _num(s.get("turns_per_hour"), ".0f"), human(s.get("cached_per_hour")),
+               human(s.get("avg_context")), _pct(s.get("cached_share")))
+    flags = []
+    if s.get("incidents"):
+        flags.append("! " + " ".join(s["incidents"]))
+    if not s.get("live"):
+        flags.append("(idle)")
+    if flags:
+        row += "  " + "  ".join(flags)
+    return row, "red" if s.get("incidents") else (None if s.get("live") else "dim")
+
+
+def _families(seats):
+    """[(seat, [sub-agent seats])] in the given order. A sub-agent ('parent/agent')
+    goes under its parent when the parent is among `seats`, else stands alone."""
+    sessions = {s.get("session") for s in seats}
+    children, tops = {}, []
+    for s in seats:
+        parent, sep, _ = (s.get("session") or "").partition("/")
+        if sep and parent in sessions:
+            children.setdefault(parent, []).append(s)
+        else:
+            tops.append(s)
+    return [(t, children.get(t.get("session"), [])) for t in tops]
+
+
+def _limit(items, limit, flagged):
+    """(shown, hidden): the first `limit` items (0 = all) plus every flagged one."""
+    keep = [not limit or i < limit or flagged(x) for i, x in enumerate(items)]
+    return ([x for x, k in zip(items, keep) if k], [x for x, k in zip(items, keep) if not k])
+
+
+def _project_lines(view, multi, seat_limit=3, project_limit=12, only=None):
     lines = [(_row("PROJECT/SEAT", "PANE", "MODEL", "TURNS/h", "CACHED/h", "CTX", "SHARE"), None)]
     seats = list(view["seats"])
-    groups = [(p, lambda s, p=p: (s.get("host"), s.get("project"), s.get("provider"))
-               == (p.get("host"), p.get("project"), p.get("provider")))
-              for p in view["projects"]]
-    groups.append(({"project": "(unlisted)"}, lambda s: True))
-    for proj, owns in groups:
-        mine = [s for s in seats if owns(s)]
-        seats = [s for s in seats if not owns(s)]
-        if proj.get("project") == "(unlisted)" and not mine:
+    groups = []
+    for p in list(view["projects"]) + [{"project": "(unlisted)", "_unlisted": True}]:
+        if p.get("_unlisted"):
+            mine, seats = seats, []
+            if not mine:
+                continue
+        else:
+            key = (p.get("host"), p.get("project"), p.get("provider"))
+            mine = [s for s in seats if (s.get("host"), s.get("project"), s.get("provider")) == key]
+            seats = [s for s in seats if (s.get("host"), s.get("project"), s.get("provider")) != key]
+        if only and p.get("project") not in only:
             continue
+        groups.append((p, mine))
+    if only:
+        seat_limit = 0  # a filtered board shows every seat of the named projects
+    shown, hidden = _limit(groups, project_limit, lambda g: any(s.get("incidents") for s in g[1]))
+    for proj, mine in shown:
         name = proj.get("project") or "?"
         if multi and proj.get("host"):
             name += f"@{proj['host']}"
         lines.append((_row(name, "", proj.get("provider") or "", _num(proj.get("turns_per_hour"), ".0f"),
                            human(proj.get("cached_per_hour")), "", _pct(proj.get("cached_share"))).rstrip(),
                       None))
-        for s in mine:
-            row = _row("  " + _seat_name(s), s.get("pane") or "", _model(s.get("model")),
-                       _num(s.get("turns_per_hour"), ".0f"), human(s.get("cached_per_hour")),
-                       human(s.get("avg_context")), _pct(s.get("cached_share")))
-            flags = []
-            if s.get("incidents"):
-                flags.append("! " + " ".join(s["incidents"]))
-            if not s.get("live"):
-                flags.append("(idle)")
-            if flags:
-                row += "  " + "  ".join(flags)
-            style = "red" if s.get("incidents") else (None if s.get("live") else "dim")
-            lines.append((row, style))
+        flagged = lambda fam: bool(fam[0].get("incidents")) or any(c.get("incidents") for c in fam[1])
+        tops, gone = _limit(_families(mine), seat_limit, flagged)
+        missed = [s for top, kids in gone for s in [top] + kids]
+        for top, kids in tops:
+            lines.append(_seat_row(top, "  " + _seat_name(top)))
+            kids_shown, kids_gone = _limit(kids, seat_limit, lambda c: bool(c.get("incidents")))
+            for kid in kids_shown:
+                lines.append(_seat_row(kid, "    " + (kid.get("session") or "").split("/", 1)[1]))
+            missed += kids_gone
+        if missed:
+            live = sum(1 for s in missed if s.get("live"))
+            lines.append((f"  … {len(missed)} more seats ({live} live)", "dim"))
+    if hidden:
+        lines.append((f"… {len(hidden)} more projects", "dim"))
     return lines
 
 
-def _incident_lines(view, now, multi):
+def _totals(view, host):
+    """Per provider on `host`: live seats / seats and cached tokens per hour."""
+    acc = {}
+    for s in view["seats"]:
+        if s.get("host") == host:
+            t = acc.setdefault(s.get("provider") or "?", [0, 0, 0])
+            t[0] += 1 if s.get("live") else 0
+            t[1] += 1
+            t[2] += s.get("cached_per_hour") or 0
+    return [f"{p} {live}/{n} live, {human(c)} cached/h"
+            for p, (live, n, c) in sorted(acc.items(), key=lambda kv: (-kv[1][2], kv[0]))]
+
+
+def _incident_lines(view, now, multi, only=None):
     shown = {(s.get("host"), s.get("session")) for s in view["seats"] if s.get("incidents")}
     rows = []
     for i in view["incidents"]:
+        if only and i.get("project") not in only:
+            continue
         if i.get("phase") == "breach":
             if (i.get("host"), i.get("session")) in shown:
                 continue
@@ -213,12 +301,15 @@ def _ago(now, t):
     return None if dt is None else max(0, int((now - dt).total_seconds()))
 
 
-def render(view, now, width=120, color=False):
+def render(view, now, width=120, color=False, seats=3, projects=12, only=None):
+    """seats: seats shown per project (and sub-agents per parent), 0 = all;
+    projects: project rows shown, 0 = all; only: project names to show (then
+    every seat of them, and only their incidents). Seats with open incidents are never hidden."""
     view = merge.reage(view, now)
     multi = len(view["hosts"]) > 1
     lines = []
     for h in view["hosts"]:
-        lines += _host_lines(h)
+        lines += _host_lines(h, _totals(view, h.get("host")))
     for f in view["failed"]:
         lines.append((f"{f.get('source')} · FAILED: {f.get('reason')}", "red"))
     if not view["hosts"] and not view["failed"]:
@@ -227,8 +318,8 @@ def render(view, now, width=120, color=False):
     if view["meters"] or missing["meters"]:
         lines += _meter_lines(view, multi) + missing["meters"]
     if view["projects"] or view["seats"] or missing["seats"]:
-        lines += _project_lines(view, multi) + missing["seats"]
-    incidents = _incident_lines(view, now, multi)
+        lines += _project_lines(view, multi, seats, projects, only) + missing["seats"]
+    incidents = _incident_lines(view, now, multi, only)
     if incidents or missing["incidents"]:
         lines += [("INCIDENTS", None)] + incidents + missing["incidents"]
     width = max(1, int(width))
