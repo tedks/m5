@@ -13,10 +13,24 @@ strict=True, which also rejects unknown keys, because a producer must not emit
 anything the contract does not name. validate_observation is always strict:
 the service stores nothing it was not told to expect.
 
-What the validators cannot prove: that a free-text field holds no private
-content. They bound every such field's length and characters and forbid path
-separators where no legitimate value has one; the rule that producers put only
-counts, labels and fixed-vocabulary reasons in them is the spec's.
+What the validators cannot prove: that a text field holds no private content.
+Every text field is one of three kinds, and only the last is free text:
+
+- closed: enumerations, times, meter ids, panes, an incident's key and detail
+  (each has a grammar);
+- labels the producer copies from its machine: host, session id, project,
+  worktree and model names (at most 64 characters, no path separator), and a
+  meter's source (at most 64). A directory or model named after a secret
+  would pass; nothing else can reach these fields;
+- free text: an error reason and a posture reason. One line of 200 characters,
+  no path separator, no unbroken run longer than 48, which keeps out paths
+  and most tokens; a short secret made of ordinary words would still pass.
+
+The rule that producers write only their own fixed vocabulary in a reason is
+the spec's, and the producer's own tests are where it is enforced.
+
+Numbers have magnitude below 10**12 everywhere: nothing in either contract
+legitimately approaches it.
 """
 import math
 import re
@@ -39,25 +53,40 @@ FIXED_PREFIXES = (("anthropic.five_hour", 300), ("anthropic.seven_day", 10080))
 FIXED_EXACT = {"openai": 10080}
 
 SOURCE_ID = re.compile(r"[a-z0-9._-]{1,64}\Z")                 # an observation's source
-SOURCE_TEXT = re.compile(r"[\x20-\x2e\x30-\x7e]{1,96}\Z")       # a meter's source: printable, no '/'
+SOURCE_TEXT = re.compile(r"[\x20-\x2e\x30-\x7e]{1,64}\Z")       # a meter's source: printable, no '/'
 LABEL = re.compile(r"[\x20-\x39\x3b-\x7e]{1,15}\Z")             # printable ASCII, no ':'
-NAME = re.compile(r"[^/\x00-\x1f\x7f]{0,128}\Z")                # project, worktree, model
+NAME = re.compile(r"[^/\\\x00-\x1f\x7f]{1,64}\Z")               # project, model
+WORKTREE = re.compile(r"[^/\\\x00-\x1f\x7f]{0,64}\Z")           # empty when the session has no cwd
 SESSION = re.compile(r"[A-Za-z0-9._:@-]{1,128}(/[A-Za-z0-9._:@-]{1,128})?\Z")
 PANE = re.compile(r"%\d{1,9}\Z")
 TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z\Z")
 ERROR_KEY = re.compile(r"(%s)(\.[a-z0-9_.-]{1,64})?\Z" % "|".join(ERROR_PARTS))
 # A reason is one line with no path separator: an exception message that
 # carries a file path is replaced by the producer, not forwarded.
-REASON = re.compile(r"[^/\\\x00-\x1f\x7f]{1,200}\Z")
-# An incident detail is a numeric summary such as "turns/h 315>300". The only
-# '/' allowed is a rate unit (/h, /s, /min, /60m), so a path cannot ride in it.
-DETAIL = re.compile(r"(?:[^/\\\x00-\x1f\x7f]|/(?:h|s|min|\d{1,5}m)(?![A-Za-z0-9_]))*\Z")
-DETAIL_MAX = 160
+REASON = re.compile(r"(?!.*\S{49})[^/\\\x00-\x1f\x7f]{1,200}\Z")
+# An incident detail is the tripwire's numeric summary and nothing else: a
+# fixed phrase per condition, a value (or a low-high range), '>', its
+# threshold, and for the context condition how long it was sustained.
+#   turns/h 315>300 | cached/h 60.2M>60.0M
+#   avg ctx 127.8k-387.5k>100.0k for 30m | broad searches/60m 5>3
+# A producer whose tripwire words a detail differently emits null.
+_N = r"\d{1,9}(?:\.\d{1,3})?[kM]?"
+DETAILS = {
+    "turns": re.compile(rf"turns/h {_N}>{_N}\Z"),
+    "cached": re.compile(rf"cached/h {_N}>{_N}\Z"),
+    "context": re.compile(rf"avg ctx {_N}(?:-{_N})?>{_N} for \d{{1,5}}m\Z"),
+    "broad": re.compile(rf"broad searches/\d{{1,5}}m {_N}>{_N}\Z"),
+}
 
 MAX_FUTURE_SECONDS = 300      # clock skew tolerated between an observer and the service
 MAX_AGE_SECONDS = 86400       # an observation older than this is not news
 STALE_SECONDS = 6 * 3600      # a reading older than this is shown as unknown
 SLACK_SECONDS = 2             # rounding between a producer's clock reads
+MAX_RESET_DAYS = 31           # no window this contract knows is longer; catches a units slip
+ALLOWANCE_FLOOR = 0.05        # of a window: the least "time left" an allowance is spread over
+ALLOWANCE_ABS_TOLERANCE = 0.01   # percent per hour: a producer may round allowance this much,
+ALLOWANCE_REL_TOLERANCE = 0.01   # or by this fraction of it, whichever is larger
+EXHAUSTS_SLACK_SECONDS = 60      # a projected crossing this close to the reset may be called either way
 
 
 # ---------------------------------------------------------------- primitives
@@ -100,10 +129,16 @@ _nonneg_int = lambda v: _int(v) and v >= 0
 _pos_int = lambda v: _int(v) and v > 0
 _share = lambda v: _num(v) and 0 <= v <= 1
 _name = _matches(NAME)
+_session = _matches(SESSION)
 
 
-def _detail(v):
-    return isinstance(v, str) and len(v) <= DETAIL_MAX and DETAIL.match(v) is not None
+def _incident_key(v):
+    """`<session>|<condition>`, the tripwire's own key form."""
+    if not isinstance(v, str) or v.count("|") != 1:
+        return False
+    session, condition = v.split("|")
+    return SESSION.match(session) is not None and condition in CONDITIONS
+
 
 
 def _check(obj, path, spec, strict=False, optional=()):
@@ -160,6 +195,38 @@ def is_stale(observed_at, now):
     return (now - observed_at).total_seconds() > STALE_SECONDS
 
 
+def allowance(used_percent, seconds_to_reset, window_minutes):
+    """Percent per hour that can be spent and still reach the reset.
+
+    (100 - used) / hours left, where hours left is never taken as less than
+    ALLOWANCE_FLOOR of the window (one minute when the window is unknown), so
+    the last moments before a reset do not report an enormous allowance.
+    Producers and any frontend that renders later both call this.
+    """
+    floor = ALLOWANCE_FLOOR * window_minutes / 60 if window_minutes else 1 / 60
+    return (100 - used_percent) / max(seconds_to_reset / 3600, floor)
+
+
+def exhausts(used_percent, burn_pct_per_hour, observed_at, resets_at):
+    """Whether the measured burn reaches 100% before the reset: True, False, or
+    None when there is no burn measurement or no reset time.
+
+    Counted from the reading, not from now: observed_at + (100 - used) / burn
+    hours, compared with resets_at. A burn of zero or less never exhausts.
+    """
+    if burn_pct_per_hour is None or resets_at is None:
+        return None
+    if burn_pct_per_hour <= 0:
+        return False
+    return _hours_to_full(used_percent, burn_pct_per_hour) < (resets_at - observed_at).total_seconds() / 3600
+
+
+def _hours_to_full(used_percent, burn_pct_per_hour):
+    """Hours until 100% at a positive burn. A plain division: no date is built,
+    so a burn of 1e-12 is a very long time, not an overflow."""
+    return (100 - used_percent) / burn_pct_per_hour
+
+
 def _window_bounds(path, meter_id, window_minutes, observed, resets, allow_null_window):
     """Shared by both contracts: the id's window, and a reset no further away than one window."""
     fixed = fixed_window(meter_id)
@@ -169,6 +236,8 @@ def _window_bounds(path, meter_id, window_minutes, observed, resets, allow_null_
                 raise ValueError(f"{path}.window_minutes: {meter_id} is a {fixed}-minute window")
         elif window_minutes != fixed:
             raise ValueError(f"{path}.window_minutes: {meter_id} is a {fixed}-minute window")
+    if meter_id == "openai.secondary" and window_minutes == FIXED_EXACT["openai"]:
+        raise ValueError(f"{path}.window_minutes: the weekly Codex window is `openai`, not openai.secondary")
     if resets is None:
         return
     if resets <= observed:
@@ -176,6 +245,8 @@ def _window_bounds(path, meter_id, window_minutes, observed, resets, allow_null_
     window = fixed if fixed is not None else window_minutes
     if window is not None and resets > observed + timedelta(minutes=window, seconds=MAX_FUTURE_SECONDS):
         raise ValueError(f"{path}.resets_at: more than one {window}-minute window after the observation")
+    if resets > observed + timedelta(days=MAX_RESET_DAYS):
+        raise ValueError(f"{path}.resets_at: more than {MAX_RESET_DAYS} days after the observation")
 
 
 # ---------------------------------------------------------------- snapshot
@@ -197,8 +268,8 @@ METER = {
     "source": _matches(SOURCE_TEXT),
 }
 SEAT = {
-    "session": _matches(SESSION), "provider": lambda v: v in PROVIDERS,
-    "model": _name, "project": _name, "worktree": _name,
+    "session": _session, "provider": lambda v: v in PROVIDERS,
+    "model": _name, "project": _name, "worktree": _matches(WORKTREE),
     "pane": _or_null(_matches(PANE)),
     "live": _bool, "first": _time, "last": _time,
     "turns_per_hour": _nonneg,
@@ -215,12 +286,12 @@ PROJECT = {
     "cached_share": _share,
 }
 INCIDENT = {
-    "key": lambda v: isinstance(v, str) and 0 < len(v) <= 300 and "\n" not in v,
+    "key": _incident_key,
     "condition": lambda v: v in CONDITIONS,
     "phase": lambda v: v in ("breach", "recovered"),
     "since": _time, "recovered": _or_null(_time),
-    "session": _or_null(_matches(SESSION)), "project": _or_null(_name), "model": _or_null(_name),
-    "pane": _or_null(_matches(PANE)), "detail": _or_null(_detail),
+    "session": _session, "project": _or_null(_name), "model": _or_null(_name),
+    "pane": _or_null(_matches(PANE)), "detail": _or_null(lambda v: isinstance(v, str)),
 }
 POSTURE = {
     "provider": lambda v: v in POSTURE_PROVIDERS + ("none",),
@@ -284,8 +355,19 @@ def _meter_consistency(m, path, generated):
         left = (resets - generated).total_seconds()
         if m["seconds_to_reset"] is None or abs(m["seconds_to_reset"] - left) > SLACK_SECONDS:
             raise ValueError(f"{path}.seconds_to_reset: is not resets_at minus generated_at")
-    if m["exhausts_before_reset"] is not None and m["burn_pct_per_hour"] is None:
-        raise ValueError(f"{path}.exhausts_before_reset: needs a burn_pct_per_hour")
+        want = allowance(m["used_percent"], left, m["window_minutes"])
+        got = m["allowance_pct_per_hour"]
+        if got is None or abs(got - want) > max(ALLOWANCE_ABS_TOLERANCE, ALLOWANCE_REL_TOLERANCE * want):
+            raise ValueError(f"{path}.allowance_pct_per_hour: is not (100 - used) / hours to reset")
+    burn = m["burn_pct_per_hour"]
+    want = exhausts(m["used_percent"], burn, observed, resets)
+    if m["exhausts_before_reset"] != want:
+        # Tolerate a verdict that turns on rounding: within a minute of the reset either answer stands.
+        close = (burn is not None and burn > 0 and resets is not None and abs(
+            _hours_to_full(m["used_percent"], burn) * 3600
+            - (resets - observed).total_seconds()) <= EXHAUSTS_SLACK_SECONDS)
+        if not (close and isinstance(m["exhausts_before_reset"], bool)):
+            raise ValueError(f"{path}.exhausts_before_reset: does not follow from burn, used_percent and the times")
 
 
 def validate_snapshot(obj, strict=False):
@@ -314,12 +396,26 @@ def _validate_snapshot(obj, strict):
     ids = [m["id"] for m in obj["meters"]]
     if ids != sorted(ids) or len(set(ids)) != len(ids):
         raise ValueError("$.meters: must be sorted by id with no duplicates")
+    keys = set()
     for i, inc in enumerate(obj["incidents"]):
         if (inc["phase"] == "recovered") != (inc["recovered"] is not None):
             raise ValueError(f"$.incidents[{i}].recovered: set exactly when phase is recovered")
+        if inc["key"] != f"{inc['session']}|{inc['condition']}":
+            raise ValueError(f"$.incidents[{i}].key: is not its own session and condition")
+        if inc["key"] in keys:
+            raise ValueError(f"$.incidents[{i}].key: duplicate")
+        keys.add(inc["key"])
+        if inc["detail"] is not None and DETAILS[inc["condition"]].match(inc["detail"]) is None:
+            raise ValueError(f"$.incidents[{i}].detail: not the {inc['condition']} condition's numeric summary")
     if obj["posture"] is not None:
-        _check(obj["posture"], "$.posture", POSTURE, strict)
-        _check(obj["posture"]["staleness"], "$.posture.staleness", STALENESS, strict)
+        posture = obj["posture"]
+        _check(posture, "$.posture", POSTURE, strict)
+        _check(posture["staleness"], "$.posture.staleness", STALENESS, strict)
+        both = all(posture["gated"][p] for p in POSTURE_PROVIDERS)
+        if (posture["provider"] == "none") != both:
+            raise ValueError("$.posture.provider: none exactly when both providers are gated")
+        if posture["provider"] != "none" and posture["gated"][posture["provider"]]:
+            raise ValueError("$.posture.provider: recommends a gated provider")
     return obj
 
 
