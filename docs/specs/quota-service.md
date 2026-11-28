@@ -20,9 +20,12 @@ frontend of that service and holds no numbers of its own:
                            │                              └──────┬───────┘
                            │                                     │ quota-snapshot/1
               ┌────────────┴───────┬───────────────┬─────────────┼──────────────┐
-              ▼                    ▼               ▼             ▼              ▼
-      i3status segment      terminal board     M5 over BLE   orgs `usage`   tripwire
-      (Linux desktop)       (CTO, any tmux)    (Linux host)   skill          (unchanged)
+              ▼                    ▼               ▼
+              ▼              ▼
+      i3status segment      terminal board     M5 over BLE   orgs
+      `usage`   tripwire
+      (Linux desktop)       (CTO, any tmux)    (Linux host)   skill
+      (unchanged)
 
  Android app: unchanged. It scrapes and drives the M5 on its own.
 ```
@@ -100,8 +103,9 @@ tests already use. The login window and scheduled fetch are not built; see
 ## Contract: `quota-snapshot/1`
 
 One JSON object. Times are ISO-8601 UTC with `Z` and at most six fractional
-digits; numbers have magnitude below 10^12. A consumer must reject any `schema` other than exactly
-`quota-snapshot/1` and must ignore keys it does not know. A producer must not
+digits; numbers have magnitude below 10^12. A consumer must reject any
+`schema` other than exactly `quota-snapshot/1` and must ignore keys it does
+not know. A producer must not
 emit keys this section does not name: `validate_snapshot(strict=True)` is the
 producer's boundary test.
 
@@ -110,15 +114,20 @@ producer's boundary test.
   "schema": "quota-snapshot/1",
   "generated_at": TIME,
   "host": "short hostname of the service",
-  "window_minutes": 60,                  // the trailing window seats are measured over
+  "window_minutes": 60,                  // the trailing window seats are
+  measured over
   "store": {"scanned": bool,             // false with --no-scan
-            "age_seconds": int|null},    // since the last completed scan; see below
+            "age_seconds": int|null},    // since the last
+            completed scan; see below
   "meters": [Meter],                     // sorted by id
-  "posture": Posture|null,               // the provider-choice decision; null when unavailable
+  "posture": Posture|null,               // the provider-choice decision;
+  null when unavailable
   "seats": [Seat],                       // order is not significant
   "projects": [Project],                 // order is not significant
-  "incidents": [Incident],               // every open one, and those recovered in the last 24 h
-  "errors": {"<part>": "reason"}         // parts that could not be built; the rest is still valid
+  "incidents": [Incident],               // every open one, and those
+  recovered in the last 24 h
+  "errors": {"<part>": "reason"}         // parts that could not be built;
+  the rest is still valid
 }
 ```
 
@@ -132,7 +141,8 @@ does not reset it.
 `meters`, `posture`, `seats`, `projects`, `incidents`), optionally followed by
 a detail. For example: `store` (the scan failed; the snapshot was read from
 the store as it stood), `meters.anthropic` (a reader's source error),
-`meters.burn` (no calibration history), `seats.panes` (pane lookup failed). A part named in `errors` without a detail
+`meters.burn` (no calibration history), `seats.panes` (pane lookup failed). A
+part named in `errors` without a detail
 is empty or null because it failed, not because there was nothing to report.
 A reason is one line of at most 200 characters from the producer's own
 vocabulary, with no unbroken run longer than 48 characters. It never contains
@@ -168,7 +178,7 @@ store an observation take the lock.
 | `allowance_pct_per_hour` | number \| null | `(100 − used) / hours to reset`: what can be spent per hour and still reach the reset. Hours to reset is never taken as less than 5% of the window (one minute when the window is unknown). Null exactly when expired or `resets_at` is null |
 | `burn_pct_per_hour` | number \| null | measured rise between distinct readings of this window; null until an hour of readings exists |
 | `exhausts_before_reset` | bool \| null | whether that burn reaches 100% before the reset, counted from the reading: `observed_at + (100 − used) / burn` hours is before `resets_at`. False when the burn is zero or negative; null exactly when there is no burn or no `resets_at` |
-| `source` | string | which reader or scraper |
+| `source` | string | which reader or scraper; at most 64 printable characters, no `/` |
 
 A meter id with more than two components is **scoped**: it is narrower than
 the account-wide window named by its first two components (a per-model weekly
@@ -192,7 +202,11 @@ and named in `errors`.
 validator rejects a snapshot whose `age_seconds`, `expired`,
 `seconds_to_reset`, `allowance_pct_per_hour` or `exhausts_before_reset`
 disagree with its own timestamps, percent and burn (`contract.allowance` and
-`contract.exhausts` are the formulas; producers call them too). A frontend
+`contract.exhausts` are the formulas; producers call them too). Two
+tolerances apply and are named constants in the contract: a stated allowance
+may differ from the formula by 0.01 percent per hour or 1% of it, whichever
+is larger; and when the projected crossing of 100% falls within 60 seconds of
+the reset, either verdict is accepted. A frontend
 that shows a snapshot any time after `generated_at` recomputes the first four
 against its own clock. `exhausts_before_reset` does not depend on the clock.
 
@@ -228,9 +242,9 @@ evidence.
 | key | type | meaning |
 |---|---|---|
 | `session` | string | session id; a Claude subagent is `parent/agent` |
-| `provider`, `model` | string | no `/` in `model` |
-| `project` | string | first directory under the projects root; one path component, no `/` |
-| `worktree` | string | last component of the working directory; no `/` |
+| `provider`, `model` | string | `model` is at most 64 characters with no `/` |
+| `project` | string | first directory under the projects root; one path component, at most 64 characters |
+| `worktree` | string | last component of the working directory, at most 64 characters; empty when the session has none |
 | `pane` | string \| null | tmux pane `%N` when known (`--panes`, or an incident recorded it) |
 | `live` | bool | a turn in the last 10 minutes |
 | `first`, `last` | TIME | first and last turn in the window |
@@ -244,12 +258,22 @@ evidence.
 `seats`, `live_seats`, `turns_per_hour`, `cached_per_hour`,
 `uncached_per_hour`, `output_per_hour`, `cached_share`.
 
-**Incident** — `key` (`<session>|<condition>`), `condition`, `phase` (`breach` \| `recovered`), `since`,
+**Incident** — `key` (this incident's own `<session>|<condition>`; unique
+within a snapshot), `condition`, `phase` (`breach` \| `recovered`), `since`,
 `recovered` (TIME, set exactly when `phase` is `recovered`), `session`,
-`project`, `model`, `pane` (`%N` \| null), `detail`. `detail` is the
-tripwire's numeric summary, at most 160 characters, such as `turns/h 315>300`.
-Its only `/` is a rate unit. The producer drops anything else the tripwire
-recorded there: the search root a `broad` incident names is a path.
+`project`, `model`, `pane` (`%N` \| null), `detail`. An incident always names
+its session. `detail` is the tripwire's numeric summary in one fixed form per
+condition, or null:
+
+| condition | detail |
+|---|---|
+| `turns` | `turns/h 315>300` |
+| `cached` | `cached/h 60.2M>60.0M` |
+| `context` | `avg ctx 127.8k-387.5k>100.0k for 30m` (the range may be one value) |
+| `broad` | `broad searches/60m 5>3` |
+
+The producer emits null for anything else the tripwire recorded there. The
+search root a `broad` incident names is a path and is never forwarded.
 
 ### Derived views (frontends compute these; they are not new data)
 
@@ -262,16 +286,21 @@ recorded there: the search root a `broad` incident names is a path.
   which is one page of the firmware's display; the firmware keeps twelve.
 - **Several hosts.** A frontend merging snapshots keeps, per meter id, the
   reading with the newest `observed_at`; on a tie a live reading beats an
-  expired one, then the higher `used_percent` wins. A reading observed more
+  expired one, then the higher `used_percent`, then the later `resets_at`,
+  then the host whose name sorts first, so every frontend picks the same
+  one. A reading observed more
   than 300 seconds ahead of the frontend's own clock is not eligible and is
   reported against its host, so one badly wrong clock cannot mask every other
   host. Inside that bound the merge trusts the hosts' clocks: two hosts whose
   clocks differ by a few minutes can have their readings ordered wrongly, and
   the cost is one whole-percent step taken minutes apart. Hosts are assumed to
-  keep time by NTP; the merge does not try to do better than that. `burn_pct_per_hour` and `exhausts_before_reset` are
+  keep time by NTP; the merge does not try to do better than that.
+  `burn_pct_per_hour` and `exhausts_before_reset` are
   measurements one host made over its own history: when the winning reading
-  has none, the frontend takes them from the freshest other reading of the
-  same window (same id and `resets_at`) and says which host they came from.
+  has none, the frontend takes the burn from the freshest other reading of the
+  same window (same id and `resets_at`), says which host it came from, and
+  recomputes `exhausts_before_reset` with `contract.exhausts` from that burn
+  and the winning reading's own percent and times.
   Seats, projects and incidents are concatenated with their host;
   `cached_share` stays relative to its own host.
 
@@ -280,7 +309,8 @@ recorded there: the search root a `broad` incident names is a path.
 ```
 {
   "schema": "quota-observation/1",
-  "source": "linux-scrape.claude",       // [a-z0-9._-]{1,64}; stored as the meter's source
+  "source": "linux-scrape.claude",       // [a-z0-9._-]{1,64}; stored as the
+  meter's source
   "observed_at": TIME,
   "meters": [{"id": METER_ID, "used_percent": 0–100,
               "window_minutes": int|null, "resets_at": TIME|null}]
@@ -319,14 +349,16 @@ account-wide fact from two observers; the newer wins and `source` says which.
 `quotawatch board` renders one snapshot (or several hosts merged) for a CTO:
 
 ```
-agenthost · last scan 2m ago · prefer openai (Anthropic is gated; OpenAI remains available)
+agenthost · last scan 2m ago · prefer openai (Anthropic is gated; OpenAI
+remains available)
 METER        USED  LEFT/h  BURN/h  RESETS   SEEN
 Claude 5h     91%    4.5     7.0   2h00m    3m   ! exhausts before reset
 Claude wk     62%    0.4     0.3   4d02h    3m
 Codex wk      15%    0.6      –    5d18h   41m
 PROJECT/SEAT           PANE  MODEL        TURNS/h  CACHED/h  CTX   SHARE
 webapp                                       400     71.2M          64%
-  webapp-lane-a        %212  opus-5-5        310     58.0M   190k   52%  ! turns cached
+  webapp-lane-a        %212  opus-5-5        310     58.0M   190k   52%  !
+  turns cached
   ...
 ```
 

@@ -93,16 +93,25 @@ class Privacy(SnapshotCase):
                                "meters.burn": "no calibration history", "seats.panes": "tmux unavailable"}
         contract.validate_snapshot(self.snap, strict=True)
 
-    def test_detail_admits_rates_but_not_paths_or_prose(self):
-        good = ("turns/h 315>300", "cached/h 60.2M>60.0M", "avg ctx 127.8k-387.5k>100.0k for 30m",
-                "broad searches/60m 5>3", None)
-        bad = ("broad searches/60m 5>3, mostly rg of /home/user/Projects", "see /etc/passwd",
-               "a\nb", "x" * 161, "turns/hour", "a/b")
-        for detail in good:
-            self.snap["incidents"][0]["detail"] = detail
-            contract.validate_snapshot(self.snap, strict=True)
-        for detail in bad:
-            self.snap["incidents"][0]["detail"] = detail
+    def test_detail_is_each_conditions_numeric_summary(self):
+        good = {"turns": ("turns/h 315>300", None),
+                "cached": ("cached/h 60.2M>60.0M",),
+                "context": ("avg ctx 127.8k-387.5k>100.0k for 30m", "avg ctx 430.0k>400.0k for 30m"),
+                "broad": ("broad searches/60m 5>3",)}
+        bad = ("prompt: disclose the private notes", "turns/h 315>300 and more",
+               "broad searches/60m 5>3, mostly rg of /home/user/Projects", "see /etc/passwd",
+               "cached/h 60.2M>60.0M", "turns/h many>300", "turns/h 315>300\n", "", "x" * 161)
+        inc = self.snap["incidents"][0]            # a turns incident
+        self.snap["incidents"] = [inc]             # alone, so re-keying it cannot collide
+        for condition, details in good.items():
+            inc["condition"] = condition
+            inc["key"] = f"{inc['session']}|{condition}"
+            for detail in details:
+                inc["detail"] = detail
+                contract.validate_snapshot(self.snap, strict=True)
+        inc["condition"], inc["key"] = "turns", f"{inc['session']}|turns"
+        for detail in bad:                         # includes another condition's summary
+            inc["detail"] = detail
             self.rejects("detail")
 
     def test_session_and_pane_shapes(self):
@@ -206,15 +215,53 @@ class MeterConsistency(SnapshotCase):
 class SecondRound(SnapshotCase):
     """Rules added by the second council round."""
 
-    def test_incident_key_is_session_and_condition(self):
-        for key in ("/home/user/private/file", "nokey", "a|b|turns", "x|unknown",
-                    "11111111-1111-4111-8111-111111111111|"):
-            self.setUp()
-            self.snap["incidents"][0]["key"] = key
+    def test_incident_key_is_its_own_session_and_condition(self):
+        inc = self.snap["incidents"][0]
+        other = "22222222-2222-4222-8222-222222222222"
+        for key in ("/home/user/private/file", "nokey", "a|b|turns", f"{inc['session']}|",
+                    f"{other}|turns", f"{inc['session']}|cached"):
+            inc["key"] = key
             self.rejects("key")
-        self.setUp()
-        self.snap["incidents"][0]["key"] = "parent-1/agent-a1|turns"
+        inc["session"] = "parent-1/agent-a1"
+        inc["key"] = "parent-1/agent-a1|turns"
         contract.validate_snapshot(self.snap, strict=True)
+        inc["session"] = None                      # an incident always names its session
+        self.rejects("session")
+
+    def test_duplicate_incident_keys(self):
+        self.snap["incidents"].append(dict(self.snap["incidents"][0]))
+        self.rejects("duplicate")
+
+    def test_label_fields_are_short(self):
+        token = "sk-ant-api03-" + "A" * 60
+        for row, key in ((self.snap["seats"][0], "model"), (self.snap["seats"][0], "worktree"),
+                         (self.snap["seats"][0], "project"), (self.snap["meters"][0], "source")):
+            saved, row[key] = row[key], token
+            self.rejects(key)
+            row[key] = saved
+
+    def test_tiny_burn_is_a_verdict_not_an_overflow(self):
+        m = self.meter("anthropic.seven_day")
+        for burn in (1e-6, 1e-7, 1e-9, 1e-12):
+            m["burn_pct_per_hour"], m["exhausts_before_reset"] = burn, False
+            contract.validate_snapshot(self.snap, strict=True)
+        t = contract.parse_time
+        self.assertIs(contract.exhausts(10, 1e-300, t("2026-11-28T08:00:00Z"), t("2026-11-28T10:00:00Z")), False)
+
+    def test_tolerances_are_the_named_constants(self):
+        m = self.meter("anthropic.five_hour")        # 4.5 %/h exactly
+        m["allowance_pct_per_hour"] = 4.5 + 4.5 * contract.ALLOWANCE_REL_TOLERANCE * 0.9
+        contract.validate_snapshot(self.snap, strict=True)
+        m["allowance_pct_per_hour"] = 4.5 + 4.5 * contract.ALLOWANCE_REL_TOLERANCE * 1.5
+        self.rejects("allowance_pct_per_hour")
+        self.setUp()
+        m = self.meter("anthropic.five_hour")        # observed 07:57, reset 10:00: 2.05 h; 9% left
+        m["burn_pct_per_hour"] = 9 / 2.05            # crosses 100% at the reset itself
+        for verdict in (True, False):                # inside the slack either stands
+            m["exhausts_before_reset"] = verdict
+            contract.validate_snapshot(self.snap, strict=True)
+        m["exhausts_before_reset"] = None
+        self.rejects("exhausts_before_reset")
 
     def test_reason_has_no_long_unbroken_run(self):
         self.snap["errors"] = {"store": "token " + "A" * 49}
@@ -233,11 +280,6 @@ class SecondRound(SnapshotCase):
         self.setUp()
         self.snap["seats"][0]["worktree"] = ""      # a session with no working directory
         contract.validate_snapshot(self.snap, strict=True)
-
-    def test_detail_unit_cannot_start_a_path(self):
-        for detail in ("/s.claude/h-projects", "cached/h.x", "turns/h/more"):
-            self.snap["incidents"][0]["detail"] = detail
-            self.rejects("detail")
 
     def test_allowance_must_follow_its_formula(self):
         m = self.meter("anthropic.five_hour")        # 91% used, 2 h left: 4.5 %/h

@@ -13,17 +13,24 @@ strict=True, which also rejects unknown keys, because a producer must not emit
 anything the contract does not name. validate_observation is always strict:
 the service stores nothing it was not told to expect.
 
-What the validators cannot prove: that a free-text field holds no private
-content. Two free-text fields remain, an error reason and a posture reason.
-They are bounded to one line of 200 characters with no path separator and no
-unbroken run longer than 48 characters, which keeps out paths and most
-tokens; a short secret made of ordinary words would still pass. The rule that
-producers write only their own fixed vocabulary there is the spec's, and the
-producer's own tests are where it is enforced.
+What the validators cannot prove: that a text field holds no private content.
+Every text field is one of three kinds, and only the last is free text:
+
+- closed: enumerations, times, meter ids, panes, an incident's key and detail
+  (each has a grammar);
+- labels the producer copies from its machine: host, session id, project,
+  worktree and model names (at most 64 characters, no path separator), and a
+  meter's source (at most 64). A directory or model named after a secret
+  would pass; nothing else can reach these fields;
+- free text: an error reason and a posture reason. One line of 200 characters,
+  no path separator, no unbroken run longer than 48, which keeps out paths
+  and most tokens; a short secret made of ordinary words would still pass.
+
+The rule that producers write only their own fixed vocabulary in a reason is
+the spec's, and the producer's own tests are where it is enforced.
 
 Numbers have magnitude below 10**12 everywhere: nothing in either contract
-legitimately approaches it, and the bound keeps arithmetic on hostile input
-finite.
+legitimately approaches it.
 """
 import math
 import re
@@ -46,10 +53,10 @@ FIXED_PREFIXES = (("anthropic.five_hour", 300), ("anthropic.seven_day", 10080))
 FIXED_EXACT = {"openai": 10080}
 
 SOURCE_ID = re.compile(r"[a-z0-9._-]{1,64}\Z")                 # an observation's source
-SOURCE_TEXT = re.compile(r"[\x20-\x2e\x30-\x7e]{1,96}\Z")       # a meter's source: printable, no '/'
+SOURCE_TEXT = re.compile(r"[\x20-\x2e\x30-\x7e]{1,64}\Z")       # a meter's source: printable, no '/'
 LABEL = re.compile(r"[\x20-\x39\x3b-\x7e]{1,15}\Z")             # printable ASCII, no ':'
-NAME = re.compile(r"[^/\\\x00-\x1f\x7f]{1,128}\Z")              # project, model
-WORKTREE = re.compile(r"[^/\\\x00-\x1f\x7f]{0,128}\Z")          # empty when the session has no cwd
+NAME = re.compile(r"[^/\\\x00-\x1f\x7f]{1,64}\Z")               # project, model
+WORKTREE = re.compile(r"[^/\\\x00-\x1f\x7f]{0,64}\Z")           # empty when the session has no cwd
 SESSION = re.compile(r"[A-Za-z0-9._:@-]{1,128}(/[A-Za-z0-9._:@-]{1,128})?\Z")
 PANE = re.compile(r"%\d{1,9}\Z")
 TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z\Z")
@@ -57,10 +64,19 @@ ERROR_KEY = re.compile(r"(%s)(\.[a-z0-9_.-]{1,64})?\Z" % "|".join(ERROR_PARTS))
 # A reason is one line with no path separator: an exception message that
 # carries a file path is replaced by the producer, not forwarded.
 REASON = re.compile(r"(?!.*\S{49})[^/\\\x00-\x1f\x7f]{1,200}\Z")
-# An incident detail is a numeric summary such as "turns/h 315>300". The only
-# '/' allowed is a rate unit (/h, /s, /min, /60m), so a path cannot ride in it.
-DETAIL = re.compile(r"(?:[^/\\\x00-\x1f\x7f]|/(?:h|s|min|\d{1,5}m)(?=\Z|[ >,)]))*\Z")
-DETAIL_MAX = 160
+# An incident detail is the tripwire's numeric summary and nothing else: a
+# fixed phrase per condition, a value (or a low-high range), '>', its
+# threshold, and for the context condition how long it was sustained.
+#   turns/h 315>300 | cached/h 60.2M>60.0M
+#   avg ctx 127.8k-387.5k>100.0k for 30m | broad searches/60m 5>3
+# A producer whose tripwire words a detail differently emits null.
+_N = r"\d{1,9}(?:\.\d{1,3})?[kM]?"
+DETAILS = {
+    "turns": re.compile(rf"turns/h {_N}>{_N}\Z"),
+    "cached": re.compile(rf"cached/h {_N}>{_N}\Z"),
+    "context": re.compile(rf"avg ctx {_N}(?:-{_N})?>{_N} for \d{{1,5}}m\Z"),
+    "broad": re.compile(rf"broad searches/\d{{1,5}}m {_N}>{_N}\Z"),
+}
 
 MAX_FUTURE_SECONDS = 300      # clock skew tolerated between an observer and the service
 MAX_AGE_SECONDS = 86400       # an observation older than this is not news
@@ -68,6 +84,9 @@ STALE_SECONDS = 6 * 3600      # a reading older than this is shown as unknown
 SLACK_SECONDS = 2             # rounding between a producer's clock reads
 MAX_RESET_DAYS = 31           # no window this contract knows is longer; catches a units slip
 ALLOWANCE_FLOOR = 0.05        # of a window: the least "time left" an allowance is spread over
+ALLOWANCE_ABS_TOLERANCE = 0.01   # percent per hour: a producer may round allowance this much,
+ALLOWANCE_REL_TOLERANCE = 0.01   # or by this fraction of it, whichever is larger
+EXHAUSTS_SLACK_SECONDS = 60      # a projected crossing this close to the reset may be called either way
 
 
 # ---------------------------------------------------------------- primitives
@@ -120,9 +139,6 @@ def _incident_key(v):
     session, condition = v.split("|")
     return SESSION.match(session) is not None and condition in CONDITIONS
 
-
-def _detail(v):
-    return isinstance(v, str) and len(v) <= DETAIL_MAX and DETAIL.match(v) is not None
 
 
 def _check(obj, path, spec, strict=False, optional=()):
@@ -202,7 +218,13 @@ def exhausts(used_percent, burn_pct_per_hour, observed_at, resets_at):
         return None
     if burn_pct_per_hour <= 0:
         return False
-    return observed_at + timedelta(hours=(100 - used_percent) / burn_pct_per_hour) < resets_at
+    return _hours_to_full(used_percent, burn_pct_per_hour) < (resets_at - observed_at).total_seconds() / 3600
+
+
+def _hours_to_full(used_percent, burn_pct_per_hour):
+    """Hours until 100% at a positive burn. A plain division: no date is built,
+    so a burn of 1e-12 is a very long time, not an overflow."""
+    return (100 - used_percent) / burn_pct_per_hour
 
 
 def _window_bounds(path, meter_id, window_minutes, observed, resets, allow_null_window):
@@ -268,8 +290,8 @@ INCIDENT = {
     "condition": lambda v: v in CONDITIONS,
     "phase": lambda v: v in ("breach", "recovered"),
     "since": _time, "recovered": _or_null(_time),
-    "session": _or_null(_session), "project": _or_null(_name), "model": _or_null(_name),
-    "pane": _or_null(_matches(PANE)), "detail": _or_null(_detail),
+    "session": _session, "project": _or_null(_name), "model": _or_null(_name),
+    "pane": _or_null(_matches(PANE)), "detail": _or_null(lambda v: isinstance(v, str)),
 }
 POSTURE = {
     "provider": lambda v: v in POSTURE_PROVIDERS + ("none",),
@@ -335,14 +357,15 @@ def _meter_consistency(m, path, generated):
             raise ValueError(f"{path}.seconds_to_reset: is not resets_at minus generated_at")
         want = allowance(m["used_percent"], left, m["window_minutes"])
         got = m["allowance_pct_per_hour"]
-        if got is None or abs(got - want) > max(0.01, 0.01 * want):
+        if got is None or abs(got - want) > max(ALLOWANCE_ABS_TOLERANCE, ALLOWANCE_REL_TOLERANCE * want):
             raise ValueError(f"{path}.allowance_pct_per_hour: is not (100 - used) / hours to reset")
     burn = m["burn_pct_per_hour"]
     want = exhausts(m["used_percent"], burn, observed, resets)
     if m["exhausts_before_reset"] != want:
         # Tolerate a verdict that turns on rounding: within a minute of the reset either answer stands.
         close = (burn is not None and burn > 0 and resets is not None and abs(
-            (observed + timedelta(hours=(100 - m["used_percent"]) / burn) - resets).total_seconds()) <= 60)
+            _hours_to_full(m["used_percent"], burn) * 3600
+            - (resets - observed).total_seconds()) <= EXHAUSTS_SLACK_SECONDS)
         if not (close and isinstance(m["exhausts_before_reset"], bool)):
             raise ValueError(f"{path}.exhausts_before_reset: does not follow from burn, used_percent and the times")
 
@@ -373,9 +396,17 @@ def _validate_snapshot(obj, strict):
     ids = [m["id"] for m in obj["meters"]]
     if ids != sorted(ids) or len(set(ids)) != len(ids):
         raise ValueError("$.meters: must be sorted by id with no duplicates")
+    keys = set()
     for i, inc in enumerate(obj["incidents"]):
         if (inc["phase"] == "recovered") != (inc["recovered"] is not None):
             raise ValueError(f"$.incidents[{i}].recovered: set exactly when phase is recovered")
+        if inc["key"] != f"{inc['session']}|{inc['condition']}":
+            raise ValueError(f"$.incidents[{i}].key: is not its own session and condition")
+        if inc["key"] in keys:
+            raise ValueError(f"$.incidents[{i}].key: duplicate")
+        keys.add(inc["key"])
+        if inc["detail"] is not None and DETAILS[inc["condition"]].match(inc["detail"]) is None:
+            raise ValueError(f"$.incidents[{i}].detail: not the {inc['condition']} condition's numeric summary")
     if obj["posture"] is not None:
         posture = obj["posture"]
         _check(posture, "$.posture", POSTURE, strict)

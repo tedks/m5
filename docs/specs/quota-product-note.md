@@ -69,10 +69,12 @@ sponsorship at most. The comparable tools found are all free.
 3. **A first-run path that needs no fleet tooling**: one command to run the
    service, one to show the board, no tmux or cron assumptions.
 4. **The privacy statement, stated exactly.** The contract's structure is a
-   tested property: no field for content, no full paths, bounded names. Two
-   one-line reason fields remain free text, bounded but not provable; the
-   front page should say "counts and labels only, enforced by a validator,
-   with two bounded reason strings" rather than claim more.
+   tested property: no field for content, no full paths. What it cannot
+   prove is listed in `contract.py`: short labels copied from the machine
+   (host, session id, project, worktree and model names, a meter's source)
+   and two one-line reason strings. The front page should say "counts and
+   short labels only, enforced by a validator" and link that list rather
+   than claim more.
 5. **The scraper shipped separately or behind an explicit opt-in**, with the
    terms caveat next to the switch.
 6. **Lead with the fleet board and the tripwire**, not the wearable.
