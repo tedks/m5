@@ -1,0 +1,22 @@
+id: m5-qd-scrape-live
+title: Scraper has never run against the provider sites
+desc: 'desktop/quotawatch/scrape_webkit.py (PR #34) has never opened a window or loaded
+  claude.ai or chatgpt.com: it was written with no display and under a no-live-provider-calls
+  rule. To do, by the owner at a desk: ''quotawatch scrape login claude'' and ''codex'',
+  then ''scrape run'' with --deliver stdout, and compare with the Android app''s numbers.
+  Known unknown: under GTK 4 there is no off-screen window, so whether the page requests
+  its usage in an unpresented window is untested. Provider terms may not welcome an
+  automated logged-in page; it stays opt-in. See desktop/SCRAPING.md.'
+type: task
+component: desktop
+release:
+reporter: Ted Smith <tedks@riseup.net>
+status: unstarted
+disposition:
+creation_time: 2026-11-28T09:50:11-00:00
+references: []
+log_events:
+- time: 2026-11-28T09:50:11-00:00
+  who: Ted Smith
+  what: created
+  comment: ""
