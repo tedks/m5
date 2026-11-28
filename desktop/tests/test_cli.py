@@ -1,0 +1,126 @@
+import io
+import json
+import os
+import sys
+import tempfile
+import types
+import unittest
+from unittest import mock
+
+from helpers import A, B
+from quotawatch import cli
+
+NOW = ["--now", "2026-11-28T08:00:30Z"]
+
+
+def failing(argv, timeout):
+    return 255, b"", b"ssh: Could not resolve hostname\n"
+
+
+class TestCli(unittest.TestCase):
+    def run_cli(self, argv, **kw):
+        out = io.StringIO()
+        code = cli.main(argv + NOW, out=out, **kw)
+        return code, out.getvalue()
+
+    def test_bar_stdout_golden(self):
+        code, out = self.run_cli(["bar", "--source", A, "--source", "file:" + B])
+        self.assertEqual((code, out), (0, "C 5h 91% 1h59m · X wk 15% 5d17h · G 3p 100% 3d13h !2 ~\n"))
+
+    def test_bar_write_all_failed_still_writes(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "q", "i3status")
+            code, out = self.run_cli(["bar", "--write", path, "--source", "ssh:a", "--source", "ssh:b"],
+                                     runner=failing)
+            self.assertEqual((code, out), (0, ""))
+            with open(path) as f:
+                self.assertEqual(f.read(), "quota ? ~")
+
+    def test_bar_write_default_path(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": d}):
+            self.assertEqual(self.run_cli(["bar", "--write", "--source", A])[0], 0)
+            with open(os.path.join(d, "quotawatch", "i3status")) as f:
+                self.assertTrue(f.read().startswith("C 5h 91%"))
+
+    def test_bar_write_replaces_line_when_rendering_raises(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "i3status")
+            with mock.patch("quotawatch.bar.segment", side_effect=RuntimeError("bug")):
+                with self.assertRaises(RuntimeError):
+                    self.run_cli(["bar", "--write", path, "--source", A])
+            with open(path) as f:
+                self.assertEqual(f.read(), "quota ? ~")
+
+    def test_snapshot_and_board_exit_codes(self):
+        code, out = self.run_cli(["snapshot", "--source", "ssh:a"], runner=failing)
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(out)["failed"][0]["source"], "ssh:a")
+        self.assertEqual(self.run_cli(["board", "--source", "ssh:a"], runner=failing)[0], 1)
+        code, out = self.run_cli(["snapshot", "--source", A, "--source", "ssh:a"], runner=failing)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(json.loads(out)["meters"]), 6)
+
+    def test_sources_from_environment(self):
+        calls = []
+
+        def runner(argv, timeout):
+            calls.append(argv)
+            return failing(argv, timeout)
+
+        with mock.patch.dict(os.environ, {"QUOTAWATCH_SOURCES": " ssh:x , ,local"}):
+            self.run_cli(["snapshot"], runner=runner)
+        self.assertEqual(sorted(c[0] for c in calls), ["ssh", "token-usage"])
+        with mock.patch.dict(os.environ, {}, clear=True):
+            calls.clear()
+            self.run_cli(["snapshot"], runner=runner)
+        self.assertEqual(calls, [["token-usage", "snapshot", "--panes"]])
+
+    def test_stdin_source(self):
+        with open(A, "rb") as f:
+            code, out = self.run_cli(["snapshot", "--source", "-"], stdin=io.BytesIO(f.read()))
+        self.assertEqual(json.loads(out)["hosts"][0]["host"], "agenthost-a")
+
+
+class TestOptionalModules(unittest.TestCase):
+    def tearDown(self):
+        for name in cli.OPTIONAL:
+            sys.modules.pop("quotawatch." + name, None)
+
+    def test_registers_fake_module(self):
+        fake = types.ModuleType("quotawatch.scrape")
+
+        def register(sub):
+            p = sub.add_parser("scrape")
+            p.set_defaults(func=lambda args: 7)
+
+        fake.register = register
+        with mock.patch.dict(sys.modules, {"quotawatch.scrape": fake, "quotawatch.ble": None}):
+            self.assertEqual(cli.main(["scrape"]), 7)
+
+    def test_missing_and_import_error_skipped(self):
+        real = cli.importlib.import_module
+
+        def fake_import(name):
+            if name == "quotawatch.scrape":
+                raise ModuleNotFoundError("No module named 'quotawatch.scrape'", name=name)
+            if name == "quotawatch.ble":
+                raise ImportError("No module named 'bleak'")
+            return real(name)
+
+        with mock.patch.object(cli.importlib, "import_module", fake_import):
+            parser = cli.build_parser()
+        self.assertEqual(parser.parse_args(["bar"]).command, "bar")
+
+    def test_other_errors_propagate(self):
+        with mock.patch.object(cli.importlib, "import_module", side_effect=SyntaxError("broken")):
+            with self.assertRaises(SyntaxError):
+                cli.build_parser()
+
+    def test_module_without_register_ignored(self):
+        with mock.patch.dict(sys.modules, {"quotawatch.scrape": types.ModuleType("quotawatch.scrape"),
+                                           "quotawatch.ble": None}):
+            cli.build_parser()
+
+
+if __name__ == "__main__":
+    unittest.main()
