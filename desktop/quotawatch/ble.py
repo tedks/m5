@@ -215,25 +215,30 @@ def send(data, address=None, timeout=20):
 
 # --- command line -----------------------------------------------------------
 
-def load_snapshot(spec, stdin=None):
-    """Read a snapshot from a file path or '-' (``stdin``, default sys.stdin) and validate it."""
-    if spec == "-":
-        text = (stdin or sys.stdin).read()
-    else:
-        with open(spec, encoding="utf-8") as f:
-            text = f.read()
-    return contract.validate_snapshot(json.loads(text))
-
-
 def _now():
     return datetime.now(timezone.utc)
 
 
 def _snapshot_lines(args):
-    source = args.source_pos if getattr(args, "source_pos", None) is not None else args.source
-    snapshot = load_snapshot(source, getattr(args, "stdin", None))
+    """Load every source through quotawatch.source, merge them, and make lines
+    from the merged meters. A failed source is reported on stderr; the lines
+    come from the rest. Every source failing is an error (exit 1)."""
+    from . import merge, source
+    specs = list(args.source or [])
+    if getattr(args, "source_pos", None) is not None:
+        specs.insert(0, args.source_pos)
     now = getattr(args, "now", None) or _now()
-    return lines(snapshot, now, limit=args.limit)
+    snaps, errors = [], []
+    for spec in specs or source.default_specs():
+        try:
+            snaps.append(source.load(spec, runner=getattr(args, "runner", None),
+                                     stdin=getattr(args, "stdin", None) or sys.stdin))
+        except source.SourceError as e:
+            errors.append((e.spec, e.reason))
+            print(f"quotawatch ble: {e}", file=sys.stderr)
+    if not snaps:
+        raise ValueError("no source could be read")
+    return lines({"meters": merge.merge(snaps, errors, now)["meters"]}, now, limit=args.limit)
 
 
 def _out(args):
@@ -269,8 +274,9 @@ def _cmd_send(args):
 
 
 def _add_common(p):
-    p.add_argument("--source", default="-",
-                   help="snapshot JSON file, or '-' for stdin (default)")
+    p.add_argument("--source", action="append", metavar="SPEC",
+                   help="file:PATH or PATH, '-' (stdin), local, ssh:HOST[?no-scan], unix:PATH; "
+                        "repeatable, merged (default: $QUOTAWATCH_SOURCES, else local)")
     p.add_argument("--limit", type=int, default=DEFAULT_LIMIT,
                    help=f"at most this many rows, 0..{MAX_QUOTAS} (default {DEFAULT_LIMIT}: one page)")
     p.add_argument("--now", type=_time_arg, help=argparse.SUPPRESS)  # fixes the clock for tests

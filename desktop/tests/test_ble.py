@@ -340,7 +340,7 @@ class CliTest(unittest.TestCase):
         parser = argparse.ArgumentParser()
         ble.register(parser.add_subparsers(dest="command"))
         args = parser.parse_args(["ble", "send", "--address", "AA:BB", "--source", "x.json"])
-        self.assertEqual((args.address, args.source, args.limit), ("AA:BB", "x.json", 6))
+        self.assertEqual((args.address, args.source, args.limit), ("AA:BB", ["x.json"], 6))
         self.assertTrue(callable(args.func))
 
 

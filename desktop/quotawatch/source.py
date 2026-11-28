@@ -24,6 +24,7 @@ SourceError(spec, reason) with a one-line reason.
 """
 import http.client
 import json
+import os
 import re
 import socket
 import subprocess
@@ -33,6 +34,12 @@ from . import contract
 
 HOSTNAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}\Z")
 COMMAND = ("token-usage", "snapshot", "--panes")
+
+
+def default_specs(environ=None):
+    """$QUOTAWATCH_SOURCES (comma separated, blanks dropped), else ['local']."""
+    env = (os.environ if environ is None else environ).get("QUOTAWATCH_SOURCES", "")
+    return [s for s in (part.strip() for part in env.split(",")) if s] or ["local"]
 
 
 class SourceError(Exception):

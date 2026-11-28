@@ -1,3 +1,4 @@
+import contextlib
 import io
 import json
 import os
@@ -79,6 +80,39 @@ class TestCli(unittest.TestCase):
         with open(A, "rb") as f:
             code, out = self.run_cli(["snapshot", "--source", "-"], stdin=io.BytesIO(f.read()))
         self.assertEqual(json.loads(out)["hosts"][0]["host"], "agenthost-a")
+
+
+class TestBleThroughLoader(unittest.TestCase):
+    """quotawatch ble lines takes the same --source specs, merged (integration)."""
+
+    def run_ble(self, argv, **kw):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = cli.main(["ble", "lines"] + argv + NOW, out=out, **kw)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_two_hosts_merged(self):
+        code, out, _ = self.run_ble(["--source", A, "--source", "file:" + B])
+        self.assertEqual((code, out), (0, "Claude 5h:91:100:%\nClaude wk:63:100:%\nClaude wk Fable:66:100:%\n"
+                                          "Codex wk:15:100:%\nAgy 3p:100:100:%\n"))
+
+    def test_ssh_source_and_partial_failure(self):
+        with open(B, "rb") as f:
+            body = f.read()
+
+        def runner(argv, timeout):
+            return (0, body, b"") if "hostb" in argv else (255, b"", b"ssh: no route\n")
+
+        code, out, err = self.run_ble(["--source", "ssh:hostb", "--source", "ssh:hostc"], runner=runner)
+        self.assertEqual((code, out), (0, "Claude wk:63:100:%\nCodex wk:14:100:%\n"))
+        self.assertIn("ssh:hostc: exit 255: ssh: no route", err)
+
+    def test_all_failed_and_default_sources(self):
+        with mock.patch.dict(os.environ, {"QUOTAWATCH_SOURCES": "ssh:x"}):
+            code, out, err = self.run_ble([], runner=failing)
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("ssh:x: exit 255", err)
+        self.assertIn("no source could be read", err)
 
 
 class TestOptionalModules(unittest.TestCase):

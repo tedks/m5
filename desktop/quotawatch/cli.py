@@ -76,10 +76,7 @@ def build_parser():
 
 
 def specs(args):
-    if args.source:
-        return args.source
-    env = [s.strip() for s in os.environ.get("QUOTAWATCH_SOURCES", "").split(",")]
-    return [s for s in env if s] or ["local"]
+    return args.source or source.default_specs()
 
 
 def gather(args):
