@@ -85,6 +85,24 @@ class TestLargeHost(unittest.TestCase):
         self.assertTrue(rows[0].startswith("p07 "))
         self.assertNotIn("more", "\n".join(rows))
 
+    def test_filter_lifts_the_project_limit(self):
+        names = [f"p{p:02d}" for p in range(PROJECTS)]  # all 15, more than the 12-row limit
+        lines = board.render(self.view, NOW, width=200, only=names).splitlines()
+        self.assertEqual(sorted(l.split()[0] for l in lines if l[:1] == "p"), names)
+        self.assertFalse(any("more" in l for l in lines))
+
+    def test_filter_matches_unlisted_seats_by_their_own_project(self):
+        snap = copy.deepcopy(self.snap)
+        snap["projects"] = [p for p in snap["projects"] if p["project"] != "p05"]  # p05 has no row
+        view = merge([contract.validate_snapshot(snap, strict=True)], [], NOW)
+        lines = board.render(view, NOW, width=200, only=["p05"]).splitlines()
+        rows = lines[lines.index(next(l for l in lines if l.startswith("PROJECT/SEAT"))) + 1:]
+        self.assertTrue(rows[0].startswith("(unlisted)"))
+        self.assertEqual(len(rows), 1 + PARENTS + KIDS)
+        self.assertTrue(all("%5" in r for r in rows[1:] if r.startswith("  lane")))
+        other = board.render(view, NOW, width=200, only=["p06"]).splitlines()
+        self.assertFalse(any(l.startswith("(unlisted)") for l in other))
+
     def test_cli_flags(self):
         def run(*argv):
             out = io.StringIO()

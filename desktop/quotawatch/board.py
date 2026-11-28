@@ -223,18 +223,20 @@ def _project_lines(view, multi, seat_limit=3, project_limit=12, only=None):
     groups = []
     for p in list(view["projects"]) + [{"project": "(unlisted)", "_unlisted": True}]:
         if p.get("_unlisted"):
-            mine, seats = seats, []
+            # seats whose project has no row; under a filter, matched by their own project
+            mine = [x for x in seats if not only or x.get("project") in only]
+            seats = []
             if not mine:
                 continue
         else:
             key = (p.get("host"), p.get("project"), p.get("provider"))
             mine = [s for s in seats if (s.get("host"), s.get("project"), s.get("provider")) == key]
             seats = [s for s in seats if (s.get("host"), s.get("project"), s.get("provider")) != key]
-        if only and p.get("project") not in only:
+        if only and not p.get("_unlisted") and p.get("project") not in only:
             continue
         groups.append((p, mine))
     if only:
-        seat_limit = 0  # a filtered board shows every seat of the named projects
+        seat_limit = project_limit = 0  # a filter shows every named project and all its seats
     shown, hidden = _limit(groups, project_limit, lambda g: any(s.get("incidents") for s in g[1]))
     for proj, mine in shown:
         name = proj.get("project") or "?"
