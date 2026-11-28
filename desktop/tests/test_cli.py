@@ -82,9 +82,8 @@ class TestCli(unittest.TestCase):
 
 
 class TestOptionalModules(unittest.TestCase):
-    def tearDown(self):
-        for name in cli.OPTIONAL:
-            sys.modules.pop("quotawatch." + name, None)
+    # mock.patch.dict restores sys.modules; never pop real modules here, or a
+    # later test holding the old module sees a second copy of its classes.
 
     def test_registers_fake_module(self):
         fake = types.ModuleType("quotawatch.scrape")
