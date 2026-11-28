@@ -4,8 +4,8 @@
 
 Per provider (C anthropic, X openai, G google; github meters are not shown)
 the tightest fresh meter: the highest used_percent among meters that are not
-expired and at most 6 hours old. Per-model scoped meters (more than two id
-components) take part only by being strictly tighter; on a tie the
+expired and not stale (contract.is_stale: older than 6 hours). Scoped meters
+(contract.is_scoped: more than two id components) take part only by being strictly tighter; on a tie the
 account-wide window is shown. The window name is the meter label minus its
 first word ("Claude 5h" -> "5h"), else derived from window_minutes.
 Percents round half up (90.5 -> 91), like the BLE lines.
@@ -24,6 +24,7 @@ import os
 import tempfile
 
 from . import merge
+from .contract import is_scoped
 
 LETTERS = (("anthropic", "C"), ("openai", "X"), ("google", "G"))
 MAX_LEN = 60
@@ -65,7 +66,7 @@ def tightest(meters):
              if not m.get("expired") and m.get("used_percent") is not None and not m.get("stale")]
     if not fresh:
         return None
-    return max(fresh, key=lambda m: (m["used_percent"], m["id"].count(".") < 2))
+    return max(fresh, key=lambda m: (m["used_percent"], not is_scoped(m["id"])))
 
 
 def _parts(view):

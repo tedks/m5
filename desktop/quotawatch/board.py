@@ -52,7 +52,8 @@ def _fit(text, n):
     return text[:n].ljust(n)
 
 
-SECTIONS = ("meters", "seats", "incidents")  # error parts shown in their own section
+# error parts shown in a section of their own; the rest (e.g. store) go under the host header
+SECTIONS = {"meters": "meters", "seats": "seats", "projects": "seats", "incidents": "incidents"}
 
 
 def _top(part):
@@ -64,7 +65,7 @@ def _unavailable(view, top, multi):
     lines = []
     for h in view["hosts"]:
         for part, reason in sorted((h.get("errors") or {}).items()):
-            if _top(part) == top:
+            if SECTIONS.get(_top(part)) == top:
                 row = f"  {part} unavailable: {reason}"
                 lines.append((row + (f"  @{h.get('host')}" if multi else ""), "yellow"))
     return lines
@@ -79,10 +80,14 @@ def _host_lines(h):
     p = h.get("posture")
     if "posture" in errors:
         posture = f"posture unavailable: {errors['posture']}"
-    elif isinstance(p, dict):
+    elif isinstance(p, dict):  # the spec lets a frontend show provider, reason and gated only
         posture = f"prefer {p.get('provider') or '?'}"
         if p.get("reason"):
             posture += f" ({p.get('reason')})"
+        gated = p.get("gated")
+        gated = [k for k, v in sorted(gated.items()) if v is True] if isinstance(gated, dict) else []
+        if gated:
+            posture += " · gated " + ", ".join(gated)
     else:
         posture = "posture unavailable"
     lines = [(f"{h.get('host')} · {store} · {posture}", "yellow" if h.get("store_stale") else None)]
@@ -103,6 +108,8 @@ def _meter_lines(view, multi):
             flags.append("expired")
         if m.get("stale"):
             flags.append("stale")
+        if m.get("burn_host") and m.get("burn_host") != m.get("host"):
+            flags.append(f"burn from {m['burn_host']}")
         if multi:
             flags.append(f"via {m.get('host')}")
         row = (f"{_fit(m.get('label') or m.get('id') or '?', 15)} "
@@ -213,7 +220,7 @@ def render(view, now, width=120, color=False):
         lines.append((f"{f.get('source')} · FAILED: {f.get('reason')}", "red"))
     if not view["hosts"] and not view["failed"]:
         lines.append(("no sources", "yellow"))
-    missing = {top: _unavailable(view, top, multi) for top in SECTIONS}
+    missing = {top: _unavailable(view, top, multi) for top in ("meters", "seats", "incidents")}
     if view["meters"] or missing["meters"]:
         lines += _meter_lines(view, multi) + missing["meters"]
     if view["projects"] or view["seats"] or missing["seats"]:

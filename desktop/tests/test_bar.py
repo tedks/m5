@@ -45,6 +45,12 @@ class TestSegment(unittest.TestCase):
         later = at("2026-11-28T09:00:00Z")
         self.assertTrue(bar.segment(v, later).startswith("C 5h 91% 1h00m"))
 
+    def test_stale_boundary_is_the_contract_rule(self):
+        # host a's Codex weekly reading was observed 07:19:00; stale strictly after 6 h
+        fresh, stale = at("2026-11-28T13:19:00Z"), at("2026-11-28T13:19:01Z")
+        self.assertIn("X wk 15%", bar.segment(view([self.a], fresh), fresh))
+        self.assertIn("X ?", bar.segment(view([self.a], stale), stale))
+
     def test_all_expired_or_stale(self):
         now = at("2026-12-05T00:00:00Z")
         self.assertEqual(bar.segment(view([self.a], now), now), "C ? · X ? · G ? !2 ~")
@@ -69,7 +75,7 @@ class TestSegment(unittest.TestCase):
         base = self.a["meters"][0]
         long = with_meters(self.a, [
             meter(base, id="anthropic.five_hour", label="Claude abcdefgh"),
-            meter(base, id="openai", provider="openai", label="Codex abcdefghi"),
+            meter(base, id="openai", provider="openai", label="Codex abcdefghi", window_minutes=10080),
             meter(base, id="google.x", provider="google", label="Agy abcdefghijk"),
         ])
         v = view([long], now, [("ssh:b", "x")])

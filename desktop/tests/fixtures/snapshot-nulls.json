@@ -9,8 +9,8 @@
    "used_percent": 40, "resets_at": null, "observed_at": "2026-11-28T07:00:00Z", "age_seconds": 3600,
    "expired": false, "seconds_to_reset": null, "allowance_pct_per_hour": null,
    "burn_pct_per_hour": null, "exhausts_before_reset": null, "source": "test"},
-  {"id": "openai", "provider": "openai", "label": "Codex", "window_minutes": null,
-   "used_percent": null, "resets_at": null, "observed_at": "2026-11-28T01:00:00Z", "age_seconds": 25200,
+  {"id": "openai", "provider": "openai", "label": "Codex", "window_minutes": 10080,
+   "used_percent": null, "resets_at": "2026-11-28T05:00:00Z", "observed_at": "2026-11-28T01:00:00Z", "age_seconds": 25200,
    "expired": true, "seconds_to_reset": null, "allowance_pct_per_hour": null,
    "burn_pct_per_hour": null, "exhausts_before_reset": null, "source": "test"}
  ],

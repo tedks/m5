@@ -1,8 +1,12 @@
+import copy
 import unittest
+from datetime import timedelta
 
-from helpers import A, B, NULLS, at, fixture
+from helpers import A, B, NULLS, at, fixture, meter, with_meters
 from quotawatch import contract
-from quotawatch.merge import merge, reage
+from quotawatch.merge import format_time, merge, reage
+
+VIEW_ONLY = ("host", "burn_host", "stale")
 
 
 def by_id(view):
@@ -81,6 +85,71 @@ class TestMerge(unittest.TestCase):
         h = merge([fixture(NULLS)], [], self.now)["hosts"][0]
         self.assertIsNone(h["store_age_seconds"])
         self.assertTrue(h["store_stale"])
+
+
+    def test_tie_on_observed_at_takes_higher_percent(self):
+        five = self.a["meters"][0]
+        low = with_meters(dict(self.b, host="low"), [meter(five, used_percent=80.0, age_seconds=210, seconds_to_reset=7170)])
+        high = with_meters(dict(self.b, host="high"), [meter(five, used_percent=93.0, age_seconds=210, seconds_to_reset=7170)])
+        for order in ([low, high], [high, low]):
+            m = by_id(merge(order, [], self.now))["anthropic.five_hour"]
+            self.assertEqual((m["used_percent"], m["host"]), (93.0, "high"))
+
+    def test_reading_from_the_future_is_not_eligible_and_is_reported(self):
+        # host b's clock runs 400 s ahead: its weekly reading must not mask host a's
+        week = self.a["meters"][1]
+        skewed = copy.deepcopy(self.b)
+        skewed["generated_at"] = "2026-11-28T08:07:00Z"
+        skewed["meters"] = [meter(week, used_percent=10.0, observed_at="2026-11-28T08:07:10Z",
+                                  age_seconds=-10, seconds_to_reset=352380, burn_pct_per_hour=None,
+                                  exhausts_before_reset=None)]
+        skewed = contract.validate_snapshot(skewed)
+        v = merge([self.a, skewed], [], at("2026-11-28T08:00:30Z"))
+        m = by_id(v)["anthropic.seven_day"]
+        self.assertEqual((m["used_percent"], m["host"]), (62.0, "agenthost-a"))
+        errors = {h["host"]: h["errors"] for h in v["hosts"]}["agenthost-b"]
+        self.assertEqual(errors["meters.anthropic.seven_day"],
+                         "observed 400s ahead of this frontend's clock; not used")
+        # within the 300 s tolerance it is eligible and, being newest, wins
+        v = merge([self.a, skewed], [], at("2026-11-28T08:02:20Z"))
+        self.assertEqual(by_id(v)["anthropic.seven_day"]["host"], "agenthost-b")
+
+    def test_burn_borrowed_from_same_window_and_named(self):
+        m = by_id(merge([self.a, self.b], [], self.now))["anthropic.seven_day"]
+        # b's reading is newer but has no burn; a measured the same window (same resets_at)
+        self.assertEqual((m["host"], m["used_percent"]), ("agenthost-b", 63.0))
+        self.assertEqual((m["burn_pct_per_hour"], m["exhausts_before_reset"], m["burn_host"]),
+                         (0.3, False, "agenthost-a"))
+        five = by_id(merge([self.a, self.b], [], self.now))["anthropic.five_hour"]
+        self.assertEqual(five["burn_host"], "agenthost-a")  # its own measurement
+        self.assertIsNone(by_id(merge([self.a, self.b], [], self.now))["openai"]["burn_host"])
+
+    def test_burn_not_borrowed_across_windows(self):
+        b = copy.deepcopy(self.b)
+        week = b["meters"][0]
+        week.update(resets_at="2026-12-02T11:00:00Z", seconds_to_reset=week["seconds_to_reset"] + 3600)
+        m = by_id(merge([self.a, contract.validate_snapshot(b)], [], self.now))["anthropic.seven_day"]
+        self.assertEqual((m["host"], m["burn_pct_per_hour"], m["burn_host"]), ("agenthost-b", None, None))
+
+    def test_reaged_meters_satisfy_the_contract_at_every_time(self):
+        cases = [[fixture(A)], [fixture(B)], [fixture(NULLS)], [fixture(A), fixture(B)]]
+        for snaps in cases:
+            base = max(at(s["generated_at"]) for s in snaps)
+            resets = {at(m["resets_at"]) for s in snaps for m in s["meters"] if m["resets_at"]}
+            times = sorted({base, base + timedelta(hours=1), base + timedelta(days=8)}
+                           | {r + d for r in resets for d in (timedelta(seconds=-1), timedelta(0),
+                                                              timedelta(seconds=1))
+                              if r + d >= base})
+            view = merge(snaps, [], base)
+            for t in times:
+                doc = copy.deepcopy(snaps[0])
+                doc["generated_at"] = format_time(t)
+                doc["meters"] = [{k: v for k, v in m.items() if k not in VIEW_ONLY}
+                                 for m in reage(view, t)["meters"]]
+                with self.subTest(hosts=[s["host"] for s in snaps], at=format_time(t)):
+                    contract.validate_snapshot(doc, strict=True)
+                    for m in reage(view, t)["meters"]:
+                        self.assertEqual(m["stale"], contract.is_stale(at(m["observed_at"]), t))
 
 
 if __name__ == "__main__":

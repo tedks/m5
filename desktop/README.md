@@ -49,10 +49,15 @@ not starting with `-`). For another user or port, add a `Host` entry to
 `~/.ssh/config`. `token-usage` must be on PATH in the remote command's
 environment.
 
-Several hosts merge like this: per meter id the newest reading wins (meters
-are account-wide) and the board says which host supplied it; seats and
-projects are listed per host, and a seat's SHARE is of that provider's tokens
-on its own host, not of the merged total.
+Several hosts merge as the spec's "Several hosts" rule says. Per meter id the
+reading with the newest `observed_at` wins (meters are account-wide); on a tie
+the higher percent wins. A reading observed more than 300 s ahead of this
+machine's clock is not used, and the board names it under its host, so one
+skewed clock cannot hide the others. When the winning reading has no measured
+burn, BURN/h comes from another host's reading of the same window, and the
+board says `burn from HOST`. Seats and projects are listed per host, and a
+seat's SHARE is of that provider's tokens on its own host, not of the merged
+total.
 
 ## The i3status segment
 
@@ -116,7 +121,8 @@ shown meter).
 ## The board
 
 `board` renders the spec's budget view: a header per host (time since the
-last completed scan, or "never scanned"; the posture), the meter table (USED, LEFT/h = percent
+last completed scan, or "never scanned"; the posture's provider, reason and
+gated providers, nothing else), the meter table (USED, LEFT/h = percent
 that can be spent per hour and still reach the reset, BURN/h = measured,
 RESETS, SEEN = age of the reading, and flags), then projects with their
 seats (pane, model, turns/h, cached tokens/h, average context, share, open

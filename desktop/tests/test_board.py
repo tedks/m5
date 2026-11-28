@@ -22,7 +22,8 @@ class TestBoard(unittest.TestCase):
 
     def test_header(self):
         self.assertEqual(self.text.splitlines()[0],
-                         "agenthost-a · last scan 4s ago · prefer openai (Anthropic is gated; OpenAI remains available)")
+                         "agenthost-a · last scan 4s ago · prefer openai (Anthropic is gated; OpenAI remains available)"
+                         " · gated anthropic")
 
     def test_meter_rows(self):
         self.assertEqual(line(self.text, "METER"), "METER            USED  LEFT/h  BURN/h   RESETS   SEEN")
@@ -65,6 +66,22 @@ class TestBoard(unittest.TestCase):
         self.assertTrue(line(text, "Claude wk  ").endswith("via agenthost-b"))
         self.assertTrue(line(text, "api@agenthost-b"))
 
+    def test_burn_host_shown_when_borrowed(self):
+        text = board.render(merge([self.a, fixture(B)], [], NOW), NOW, width=200)
+        self.assertEqual(line(text, "Claude wk  "),
+                         "Claude wk         63%     0.4     0.3    4d02h    30s   "
+                         "burn from agenthost-a  via agenthost-b")
+        self.assertNotIn("burn from", line(text, "Claude 5h"))
+
+    def test_posture_shows_provider_reason_gated_only(self):
+        snap = copy.deepcopy(self.a)
+        snap["posture"]["gated"] = {"openai": False, "anthropic": False}
+        text = board.render(merge([contract.validate_snapshot(snap)], [], NOW), NOW, width=300)
+        header = text.splitlines()[0]
+        self.assertTrue(header.endswith("prefer openai (Anthropic is gated; OpenAI remains available)"))
+        for evidence in ("0.616", "scores", "staleness", "newest"):
+            self.assertNotIn(evidence, text)
+
     def test_null_heavy_snapshot(self):
         text = board.render(merge([fixture(NULLS)], [], NOW), NOW)
         self.assertIn("nullhost · never scanned (read without scanning) · "
@@ -78,7 +95,7 @@ class TestBoard(unittest.TestCase):
         snap = copy.deepcopy(self.a)
         snap.update(seats=[], projects=[], incidents=[], errors={
             "meters.anthropic": "transcripts unreadable", "meters.burn": "no calibration history",
-            "seats": "scan failed", "incidents": "tripwire state unreadable", "config": "odd"})
+            "seats": "scan failed", "incidents": "tripwire state unreadable", "store": "scan failed"})
         text = board.render(merge([contract.validate_snapshot(snap)], [], NOW), NOW).splitlines()
         meters_end = text.index("PROJECT/SEAT              PANE  MODEL        TURNS/h CACHED/h   CTX SHARE")
         self.assertEqual(text[meters_end - 2:meters_end],
@@ -86,7 +103,7 @@ class TestBoard(unittest.TestCase):
                           "  meters.burn unavailable: no calibration history"])
         self.assertEqual(text[meters_end + 1], "  seats unavailable: scan failed")
         self.assertEqual(text[-2:], ["INCIDENTS", "  incidents unavailable: tripwire state unreadable"])
-        self.assertEqual(text[1], "  config unavailable: odd")  # unknown parts stay under the header
+        self.assertEqual(text[1], "  store unavailable: scan failed")  # no section of its own: under the header
 
     def test_seat_names(self):
         def name(project, worktree, session="s"):
