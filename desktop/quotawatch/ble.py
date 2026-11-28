@@ -105,6 +105,12 @@ def _live(meter, now):
         return False
     if not _usable_percent(meter.get("used_percent")):
         return False
+    # Stale (more than contract.STALE_SECONDS old at send time) is shown as
+    # unknown, which the watch cannot show, so the row is omitted. An
+    # unparsable observed_at fails closed.
+    observed = contract.parse_time(meter.get("observed_at"))
+    if observed is None or contract.is_stale(observed, now):
+        return False
     resets = meter.get("resets_at")
     if resets is None:
         return True
@@ -125,7 +131,8 @@ def lines(snapshot, now, limit=DEFAULT_LIMIT):
     """Wire lines for the snapshot's meters, at most ``limit`` (0..12).
 
     One ``label:used:100:%`` line per meter that is live at ``now`` (an aware
-    datetime): not flagged expired, with a numeric used_percent, and whose
+    datetime): not flagged expired, with a numeric used_percent, observed no
+    more than 6 hours before ``now`` (not ``contract.is_stale``), and whose
     resets_at, if any, is still in the future. Five-hour windows first, then
     weekly, then the rest, each group by id.
     """
@@ -208,10 +215,10 @@ def send(data, address=None, timeout=20):
 
 # --- command line -----------------------------------------------------------
 
-def load_snapshot(spec):
-    """Read a snapshot from a file path or '-' (stdin) and validate it."""
+def load_snapshot(spec, stdin=None):
+    """Read a snapshot from a file path or '-' (``stdin``, default sys.stdin) and validate it."""
     if spec == "-":
-        text = sys.stdin.read()
+        text = (stdin or sys.stdin).read()
     else:
         with open(spec, encoding="utf-8") as f:
             text = f.read()
@@ -224,8 +231,14 @@ def _now():
 
 def _snapshot_lines(args):
     source = args.source_pos if getattr(args, "source_pos", None) is not None else args.source
-    snapshot = load_snapshot(source)
-    return lines(snapshot, _now(), limit=args.limit)
+    snapshot = load_snapshot(source, getattr(args, "stdin", None))
+    now = getattr(args, "now", None) or _now()
+    return lines(snapshot, now, limit=args.limit)
+
+
+def _out(args):
+    """cli.py passes its output stream as args.out; standalone, stdout."""
+    return getattr(args, "out", None) or sys.stdout
 
 
 def _reporting(handler):
@@ -241,8 +254,9 @@ def _reporting(handler):
 
 @_reporting
 def _cmd_lines(args):
+    out = _out(args)
     for line in _snapshot_lines(args):
-        print(line)
+        out.write(line + "\n")
     return 0
 
 
@@ -259,6 +273,14 @@ def _add_common(p):
                    help="snapshot JSON file, or '-' for stdin (default)")
     p.add_argument("--limit", type=int, default=DEFAULT_LIMIT,
                    help=f"at most this many rows, 0..{MAX_QUOTAS} (default {DEFAULT_LIMIT}: one page)")
+    p.add_argument("--now", type=_time_arg, help=argparse.SUPPRESS)  # fixes the clock for tests
+
+
+def _time_arg(value):
+    t = contract.parse_time(value)
+    if t is None:
+        raise argparse.ArgumentTypeError("expected YYYY-MM-DDTHH:MM:SSZ")
+    return t
 
 
 def register(subparsers):

@@ -26,7 +26,9 @@ python3 -m quotawatch.ble send --address AA:BB:CC:DD:EE:FF snapshot.json
 
 Once `quotawatch` (cli.py) exists, the same commands are `quotawatch ble
 lines` and `quotawatch ble send`. Options: `--limit N` (0..12, default 6),
-`--address ADDR` (skip the scan), `--timeout S` (whole send, default 20).
+`--address ADDR` (skip the scan), `--timeout S` (whole send, default 20),
+and a hidden `--now TIME` that fixes the clock for tests. Under `cli.py` the
+commands read `-` from and print to the streams `cli.py` passes in.
 
 For the fixture `snapshot-host-a.json` at its own `generated_at`:
 
@@ -40,11 +42,15 @@ Agy 3p:100:100:%
 
 ## What a row is
 
-One row per meter that still applies now: not flagged `expired`, with a
-numeric `used_percent`, and whose `resets_at` (if any) has not passed. The
-reset time is rechecked against the current clock, so an old snapshot whose
-five-hour window has since reset drops that row instead of showing a dead
-number. Order: five-hour windows, weekly windows, the rest; each by id. The
+One row per meter that is neither expired nor stale at the moment of sending:
+not flagged `expired`, with a numeric `used_percent`, whose `resets_at` (if
+any) has not passed, and whose `observed_at` is at most 6 hours old
+(`contract.is_stale`: exactly 6 h still shows, one second more does not). Both
+times are rechecked against the current clock, so an old snapshot whose
+five-hour window has since reset, or whose reading has gone stale, drops that
+row instead of showing a dead number. An unparsable `resets_at` or
+`observed_at` drops the row. The watch cannot show "unknown", so a stale
+meter is omitted rather than marked. Order: five-hour windows, weekly windows, the rest; each by id. The
 number is `used_percent` rounded half up and clamped to 0..100; the limit is
 100 and the unit `%`.
 
@@ -53,7 +59,7 @@ Firmware limits the encoder enforces (all in `firmware/src/main.cpp`):
 | limit | value | where | what the encoder does |
 |---|---|---|---|
 | name | 1-15 bytes, no `:` | `sscanf("%15[^:]...")`, `char name[16]` | a longer name would make the firmware drop the row silently; labels are cut to 15 |
-| name characters | printable ASCII | built-in TFT fonts | `:` and anything else outside printable ASCII becomes `?` |
+| name characters | printable ASCII | built-in TFT fonts | `:` and anything else outside printable ASCII becomes `?` (the contract's label rule already forbids both; this is a second line of defence for unvalidated input) |
 | numbers | C `float` (`%f`) | `sscanf` | integers sent; the phone sends `22.0`, both parse alike |
 | unit | 1-7 non-space bytes | `%7s`, `char unit[8]` | always `%` |
 | rows | 12 kept, 6 per page | `MAX_QUOTAS`, `PAGE_SIZE` | `--limit` capped at 12; default 6 is one page |
@@ -76,7 +82,8 @@ would take one of the six rows from a meter.
   changing the wire contract.
 - **No per-row age.** The footer's "Ns ago" is the time since the last write,
   not since the meter was observed. A fresh write of a three-hour-old reading
-  looks fresh. The bar view's `?` stale marker has no equivalent here.
+  looks fresh. The stale rule bounds this at 6 hours; under that, the age is
+  invisible on the watch.
 - **Long names collide with the bar.** The bar starts at x=70 in the compact
   layout (font 1, 6 px a character, so about 11 characters fit) and at x=60 in
   the roomy one; a 15-character label such as `Claude wk Fable` is partly

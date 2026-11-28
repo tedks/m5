@@ -154,6 +154,27 @@ class SelectionTest(unittest.TestCase):
         self.assertNotIn("Claude 5h:91:100:%", ble.lines(a, later))
         self.assertIn("Claude 5h:91:100:%", ble.lines(a, NOW))
 
+    def test_stale_boundary(self):
+        # observed_at is 07:00:00; contract.STALE_SECONDS is 6 h.
+        s = snap(meter("openai", "Codex wk", 15, 10080))
+        edge = datetime(2026, 11, 28, 13, 0, 0, tzinfo=timezone.utc)
+        self.assertEqual(ble.lines(s, edge), ["Codex wk:15:100:%"])          # exactly 6 h
+        self.assertEqual(ble.lines(s, edge + timedelta(seconds=1)), [])       # 6 h 1 s
+
+    def test_stale_fixture_meter(self):
+        # Agy 3p was observed 06:09:52 and has the latest reset of host a.
+        a = fixture("snapshot-host-a.json")
+        edge = datetime(2026, 11, 28, 12, 9, 52, tzinfo=timezone.utc)
+        self.assertIn("Agy 3p:100:100:%", ble.lines(a, edge))
+        self.assertNotIn("Agy 3p:100:100:%", ble.lines(a, edge + timedelta(seconds=1)))
+
+    def test_unparsable_observed_at_fails_closed(self):
+        for bad in (None, "", "2026-11-28 07:00:00", "2026-11-28T07:00:00+00:00", 5):
+            with self.subTest(observed_at=bad):
+                m = meter("openai", "Codex wk", 15)
+                m["observed_at"] = bad
+                self.assertEqual(ble.lines(snap(m), NOW), [])
+
     def test_naive_now_rejected(self):
         with self.assertRaises(ValueError):
             ble.lines(snap(), datetime(2026, 11, 28))
@@ -283,6 +304,36 @@ class CliTest(unittest.TestCase):
             code, _, err = self.run_main(["send", str(FIXTURES / "snapshot-host-b.json")])
         self.assertEqual(code, 1)
         self.assertIn("bleak", err)
+
+    def test_through_a_cli_style_caller(self):
+        # What cli.py does: register on its subparsers, then set runner/stdin/out
+        # on args and call args.func(args). --now and the streams are honoured.
+        import argparse
+        parser = argparse.ArgumentParser()
+        ble.register(parser.add_subparsers(dest="command"))
+        text = (FIXTURES / "snapshot-host-a.json").read_text()
+        cases = [
+            (["ble", "lines", "--source", "-", "--now", "2026-11-28T08:00:00Z"],
+             "Claude 5h:91:100:%\nClaude wk:62:100:%\nClaude wk Fable:66:100:%\n"
+             "Codex wk:15:100:%\nAgy 3p:100:100:%\n"),
+            (["ble", "lines", "-", "--now", "2026-11-28T12:09:53Z", "--limit", "12"],
+             "Claude wk:62:100:%\nClaude wk Fable:66:100:%\nCodex wk:15:100:%\n"),
+        ]
+        for argv, expected in cases:
+            with self.subTest(argv=argv):
+                args = parser.parse_args(argv)
+                out = io.StringIO()
+                args.runner, args.stdin, args.out = None, io.StringIO(text), out
+                with mock.patch.object(ble, "_now", side_effect=AssertionError("clock read")), \
+                        mock.patch.object(sys, "stdin", io.StringIO("not json")), \
+                        contextlib.redirect_stdout(io.StringIO()) as stray:
+                    self.assertEqual(args.func(args), 0)
+                self.assertEqual(out.getvalue(), expected)
+                self.assertEqual(stray.getvalue(), "")
+
+    def test_bad_now_rejected(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            ble.main(["lines", "-", "--now", "2026-11-28 08:00"])
 
     def test_register_into_foreign_parser(self):
         import argparse
