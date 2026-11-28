@@ -362,5 +362,31 @@ class TestRound2Bounds(unittest.TestCase):
         self.assertLess(time.monotonic() - start, 5)
 
 
+    def test_repeated_calls_keep_one_thread_per_blocked_source(self):
+        # council round 3: board --watch must not add a thread per refresh
+        path = self.fifo()
+        spec = "file:" + path
+        before = set(threading.enumerate())
+        results = [source.load_all([spec], 0.3) for _ in range(3)]
+        new = [t for t in threading.enumerate() if t not in before and t.is_alive()]
+        self.assertEqual(len(new), 1, new)
+        self.assertEqual(results[0], ([], [(spec, "timed out after 0.3s (still running; abandoned)")]))
+        for later in results[1:]:
+            self.assertEqual(later, ([], [(spec, "still blocked from an earlier attempt")]))
+        # a writer opens and closes the FIFO: the old reader gets EOF, its late result is discarded
+        stuck = source._busy[spec]
+        os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
+        stuck.join(5)
+        self.assertFalse(stuck.is_alive())
+        self.assertNotIn(spec, source._busy)
+
+        def write():
+            with open(path, "wb") as f:  # blocks until the next call opens it for reading
+                f.write(GOOD)
+        threading.Thread(target=write, daemon=True).start()
+        snaps, errors = source.load_all([spec], 5)  # starts fresh and loads normally
+        self.assertEqual(([s["host"] for s in snaps], errors), (["agenthost-a"], []))
+
+
 if __name__ == "__main__":
     unittest.main()

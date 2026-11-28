@@ -143,6 +143,14 @@ def load(spec, timeout=20, *, runner=None, stdin=None):
 
 GRACE_SECONDS = 0.5  # after the deadline, for a bounded source to report its own reason
 
+# Sources whose worker is still running from an earlier load_all call (blocked
+# on a hung mount, say): spec -> that worker thread. While it lives the spec is
+# not started again, so `board --watch` keeps at most one thread per blocked
+# source instead of adding one per refresh. The worker removes its own entry
+# when it finally returns; its late result is discarded.
+_busy = {}
+_busy_lock = threading.Lock()
+
 
 def load_all(specs, timeout=20, *, runner=None, stdin=None):
     """Load specs concurrently, at most MAX_WORKERS at a time, all under one
@@ -154,12 +162,19 @@ def load_all(specs, timeout=20, *, runner=None, stdin=None):
     GRACE_SECONDS): a source still running then, such as a file read blocked
     on a hung mount or a stdin nobody writes to, is reported as timed out and
     its thread is left behind. It cannot be interrupted, but it holds neither
-    the caller nor the process's exit."""
+    the caller nor the process's exit. While that thread lives, later calls do
+    not start the same spec again: it is reported as "still blocked from an
+    earlier attempt", so repeated calls keep one thread per blocked source."""
     if len(specs) > MAX_SOURCES:
         raise TooManySources(f"at most {MAX_SOURCES} sources, got {len(specs)}")
     deadline = time.monotonic() + timeout
     results = [None] * len(specs)
-    pending = list(enumerate(specs))
+    with _busy_lock:
+        stuck = {spec for spec, t in _busy.items() if t.is_alive()}
+    for i, spec in enumerate(specs):
+        if spec in stuck:
+            results[i] = SourceError(spec, "still blocked from an earlier attempt")
+    pending = [(i, spec) for i, spec in enumerate(specs) if spec not in stuck]
     done = threading.Condition()
 
     def worker():
@@ -169,17 +184,24 @@ def load_all(specs, timeout=20, *, runner=None, stdin=None):
                     return
                 i, spec = pending.pop(0)
             remaining = deadline - time.monotonic()
+            me = threading.current_thread()
+            with _busy_lock:
+                _busy[spec] = me
             try:
                 if remaining <= 0:  # waited for a worker until nothing was left
                     raise SourceError(spec, f"timed out after {timeout:g}s (waiting for a worker)")
                 result = load(spec, remaining, runner=runner, stdin=stdin)
             except BaseException as e:  # handed to the caller: SourceError collected, bugs re-raised
                 result = e
+            finally:
+                with _busy_lock:
+                    if _busy.get(spec) is me:
+                        del _busy[spec]
             with done:
                 results[i] = result
                 done.notify_all()
 
-    for _ in range(max(1, min(MAX_WORKERS, len(specs)))):
+    for _ in range(min(MAX_WORKERS, len(pending))):
         threading.Thread(target=worker, daemon=True, name="quotawatch-source").start()
     with done:
         done.wait_for(lambda: all(r is not None for r in results),
