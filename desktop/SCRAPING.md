@@ -22,10 +22,9 @@ quotawatch scrape parse codex body.json --observed-at 2026-11-12T15:00:00Z   # n
 
 | exit | outcome | meaning | what a timer should do |
 |---|---|---|---|
-| 0 | stored / printed | at least one meter was accepted (or `--deliver stdout`) | nothing |
-| 4 | ignored | the service already had a reading at least as new for every meter: **a success** | nothing; list 4 in `SuccessExitStatus=` |
+| 0 | stored / ignored / printed | at least one meter was accepted, or the service already had a reading at least as new for every meter (ignored is a success; a note is printed), or `--deliver stdout` | nothing |
 | 5 | rejected | the service refused the document (`observe` exit 1, or HTTP 400 / 413); the reason is printed | do not retry the same document; look at the reason |
-| 6 | busy | the store was locked (`observe` exit 1 naming the lock, or HTTP 503) | retry later |
+| 6 | busy | the store was busy (`observe` exit 75, `EX_TEMPFAIL`, or HTTP 503) | retry later |
 | 7 | delivery failed | the service could not be reached, or answered outside the spec | check the service is installed and running |
 | 3 | logged out | the profile is signed out (login page, or 401/403) | run `scrape login SERVICE` |
 | 2 | usage | a bad argument or an unreadable input file | fix the command |
@@ -34,9 +33,10 @@ quotawatch scrape parse codex body.json --observed-at 2026-11-12T15:00:00Z   # n
 `deliver()` returns the same outcome to Python callers, as a `Delivery` with the
 accepted and ignored ids and the service's reason.
 
-Telling `busy` from `rejected` for `token-usage observe` depends on the service's
-stderr naming the lock (`token-usage: another scan holds the lock`), because both
-exit 1. The socket transport distinguishes them by status code alone.
+Both transports tell `busy` from `rejected` by status alone, as the spec's
+outcome table says: `token-usage observe` exits 1 for a rejection and 75 for a
+busy store, the socket answers 400/413 or 503. stderr (or the `error` field) is
+only the reason that gets printed; its wording decides nothing.
 
 ## Readings that are dropped
 

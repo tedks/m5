@@ -363,6 +363,7 @@ def _run(argv, data):
 # What the service did with an observation (spec: "How the scraper learns the outcome").
 PRINTED = "printed"    # --deliver stdout: nothing was stored
 STORED = "stored"      # at least one meter accepted
+EXIT_TEMPFAIL = 75     # `token-usage observe` exit status for a busy store (EX_TEMPFAIL)
 IGNORED = "ignored"    # every meter already had a reading at least as new: success
 REJECTED = "rejected"  # permanent: do not retry the same document
 BUSY = "busy"          # the store was locked: retry later
@@ -395,10 +396,6 @@ def _accepted(raw, where):
     if not ok:
         raise ScrapeError(DELIVERY_FAILED, f"{where}: success without an accepted/ignored reply")
     return Delivery(STORED if reply["accepted"] else IGNORED, reply["accepted"], reply["ignored"])
-
-
-# token-usage reports a held store lock as "token-usage: another scan holds the lock".
-_LOCK_MESSAGE = re.compile(r"\block\b", re.IGNORECASE)
 
 
 class _UnixHTTPConnection(http.client.HTTPConnection):
@@ -454,9 +451,10 @@ def deliver(observation, target, runner=None, out=None):
     answer is outside the spec. runner(argv, data_bytes) -> (returncode, stdout_bytes,
     stderr_bytes) replaces the subprocess for "cmd"; out replaces sys.stdout.
 
-    cmd: exit 0 with {"accepted", "ignored"} on stdout is STORED or IGNORED; exit 1
-    is BUSY when stderr names the store lock, else REJECTED with stderr as the
-    reason; any other exit is DELIVERY_FAILED. unix: 200 as for exit 0; 400 and
+    cmd (the spec's outcome table): exit 0 with {"accepted", "ignored"} on stdout
+    is STORED or IGNORED; exit 1 is REJECTED and exit 75 (EX_TEMPFAIL) is BUSY,
+    each with the last stderr line as the reason; any other exit is
+    DELIVERY_FAILED. unix: 200 as for exit 0; 400 and
     413 REJECTED; 503 BUSY; anything else DELIVERY_FAILED.
     """
     kind, path = parse_target(target) if isinstance(target, str) else target
@@ -470,8 +468,8 @@ def deliver(observation, target, runner=None, out=None):
         if code == 0:
             return _accepted(stdout, where)
         reason = _one_line(err) or f"exit {code}"
-        if code == 1:
-            return Delivery(BUSY if _LOCK_MESSAGE.search(reason) else REJECTED, reason=reason)
+        if code in (1, EXIT_TEMPFAIL):
+            return Delivery(REJECTED if code == 1 else BUSY, reason=reason)
         raise ScrapeError(DELIVERY_FAILED, f"{where} exited {code}: {reason}")
     if kind == "unix":
         return _post_unix(path, text.encode())
@@ -748,9 +746,8 @@ def _out(args):
     return getattr(args, "out", None) or sys.stdout
 
 
-# `scrape run` / `scrape parse` exit codes. 4 (ignored) is a success: a timer unit
-# should list it in SuccessExitStatus=.
-EXIT = {PRINTED: 0, STORED: 0, IGNORED: 4, REJECTED: 5, BUSY: 6}
+# `scrape run` / `scrape parse` exit codes. Ignored is a success, like stored.
+EXIT = {PRINTED: 0, STORED: 0, IGNORED: 0, REJECTED: 5, BUSY: 6}
 EXIT_FAILED, EXIT_USAGE, EXIT_LOGGED_OUT, EXIT_DELIVERY = 1, 2, 3, 7
 
 

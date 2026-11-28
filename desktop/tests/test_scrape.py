@@ -570,11 +570,12 @@ class Deliver(unittest.TestCase):
         r = self.cmd(1, err=b"token-usage: $.meters[0].resets_at: not after the observation\n")
         self.assertEqual((r.outcome, r.reason),
                          (scrape.REJECTED, "token-usage: $.meters[0].resets_at: not after the observation"))
-        r = self.cmd(1, err=b"token-usage: another scan holds the lock\n")
-        self.assertEqual(r.outcome, scrape.BUSY)
-        self.assertIn("holds the lock", r.reason)
-        # "block" or "clock" in a rejection reason is not the store lock.
-        self.assertEqual(self.cmd(1, err=b"observed_at: clock ahead; blocked").outcome, scrape.REJECTED)
+        r = self.cmd(75, err=b"token-usage: another scan holds the lock\n")
+        self.assertEqual((r.outcome, r.reason), (scrape.BUSY, "token-usage: another scan holds the lock"))
+        # The exit status decides, not the wording: exit 1 naming the lock is a rejection.
+        self.assertEqual(self.cmd(1, err=b"token-usage: another scan holds the lock").outcome, scrape.REJECTED)
+        self.assertEqual(self.cmd(75).outcome, scrape.BUSY)
+        self.assertEqual(self.cmd(75).reason, "exit 75")
         self.assertEqual(self.cmd(1).reason, "exit 1")
 
     def test_cmd_outside_the_spec_is_a_delivery_error(self):
@@ -1047,9 +1048,10 @@ class CommandLine(unittest.TestCase):
     def test_run_exit_codes_per_outcome(self):
         fake = FakeFetcher(result=(CLAUDE, NOW))
         cases = ((0, b'{"accepted": ["anthropic.seven_day"], "ignored": []}', b"", 0, ""),
-                 (0, b'{"accepted": [], "ignored": ["anthropic.seven_day"]}', b"", 4, "ignored"),
+                 (0, b'{"accepted": [], "ignored": ["anthropic.seven_day"]}', b"", 0, "ignored"),
                  (1, b"", b"token-usage: $.meters[0]: bad", 5, "rejected: token-usage: $.meters[0]: bad"),
-                 (1, b"", b"token-usage: another scan holds the lock", 6, "busy: token-usage: another scan"),
+                 (75, b"", b"token-usage: another scan holds the lock", 6, "busy: token-usage: another scan"),
+                 (1, b"", b"token-usage: another scan holds the lock", 5, "rejected: token-usage: another"),
                  (2, b"", b"usage: token-usage", 7, "delivery_failed"))
         for rc, so, se, want, says in cases:
             with mock.patch.object(scrape, "_default_fetcher", return_value=fake), \
@@ -1057,7 +1059,7 @@ class CommandLine(unittest.TestCase):
                 code, out, err = self.run_main(["run", "claude", "--deliver", "cmd"])
             self.assertEqual((code, out), (want, ""), (rc, se))
             self.assertIn(says, err)
-        self.assertEqual(scrape.EXIT, {"printed": 0, "stored": 0, "ignored": 4, "rejected": 5, "busy": 6})
+        self.assertEqual(scrape.EXIT, {"printed": 0, "stored": 0, "ignored": 0, "rejected": 5, "busy": 6})
 
     def test_run_logged_out_exit_code(self):
         fake = FakeFetcher(error=ScrapeError(scrape.LOGGED_OUT, "redirected to a sign-in page"))
