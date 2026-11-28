@@ -234,7 +234,7 @@ evidence.
 | key | type | meaning |
 |---|---|---|
 | `session` | string | session id of at most 64 characters from `[A-Za-z0-9._:@-]`; a Claude subagent is `parent/agent`, each part bounded the same way |
-| `provider`, `model` | string | `model` is at most 64 characters with no `/` |
+| `provider`, `model` | string | `model` is 1 to 64 characters; see "Names the producer has to change" |
 | `project` | string | first directory under the projects root; one path component, at most 64 characters |
 | `worktree` | string | last component of the working directory, at most 64 characters; empty when the session has none. A seat whose session id does not fit is dropped and counted in `errors["seats.dropped"]` |
 | `pane` | string \| null | tmux pane `%N` when known (`--panes`, or an incident recorded it) |
@@ -247,13 +247,18 @@ evidence.
 | `incidents` | [string] | open tripwire conditions, each at most once: `turns`, `cached`, `context`, `broad` |
 
 **Names the producer has to change.** In a `project`, `worktree` or `model`
-the producer replaces each `/`, `\` and control character with `_`. If that
-changed the name, or the result is longer than 64 characters, the label is
-the first 55 characters of the result, `~`, and the first 8 hexadecimal
-digits of the SHA-256 of the original name's bytes as the filesystem or
-harness gave them. So two names that differ only in a replaced character, or
-only past a long shared prefix, stay distinct, and the same name gets the same
-label on every host. A name that needed no change is emitted as it is.
+the producer replaces with `_` each `/`, `\`, `~`, code point U+0000 to
+U+001F, U+007F, and each byte that is not valid UTF-8. If that changed the
+name, or the result is longer than 64 characters, the label is the first 55
+characters of the result, `~`, and the first 8 hexadecimal digits of the
+SHA-256 of the original name. The hash input is the original name's UTF-8
+encoding (for a model, the decoded string the harness reported; for a
+directory name that is not valid UTF-8, its bytes on disk). A name that
+needed no change is emitted as it is. Because `~` is always replaced, it
+appears in a label only before that hash, and the validator rejects any other
+use: a generated label can never equal an unchanged name, two names that
+differ only in a replaced character or past a long shared prefix stay
+distinct, and the same name gets the same label on every host.
 
 **Project** — seats summed by `project` and `provider`: `project`, `provider`,
 `seats`, `live_seats`, `turns_per_hour`, `cached_per_hour`,
@@ -269,11 +274,12 @@ condition, or null:
 | condition | detail |
 |---|---|
 | `turns` | `turns/h 315>300` |
-| `cached` | `cached/h 60.2M>60.0M` (numbers may carry `k`, `M` or `B`) |
+| `cached` | `cached/h 60.2M>60.0M` |
 | `context` | `avg ctx 127.8k-387.5k>100.0k for 30m` (the range may be one value) |
 | `broad` | `broad searches/60m 5>3` |
 
-The producer emits null for anything else the tripwire recorded there. The
+A number in any of these may carry `k`, `M` or `B`. The producer emits null
+for anything else the tripwire recorded there. The
 search root a `broad` incident names is a path and is never forwarded.
 
 ### Derived views (frontends compute these; they are not new data)

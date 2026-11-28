@@ -245,6 +245,25 @@ class SecondRound(SnapshotCase):
         self.snap["seats"][0]["pane"] = "%\u0663"
         self.rejects("pane")
 
+    def test_tilde_only_marks_a_generated_label(self):
+        seat = self.snap["seats"][0]
+        for good in ("a_b~1a2b3c4d", "x" * 55 + "~deadbeef", "plain", "x" * 64, "(unknown)"):
+            seat["project"] = good
+            contract.validate_snapshot(self.snap, strict=True)
+        for bad in ("a~b", "~1a2b3c4d", "a~1A2B3C4D", "x" * 56 + "~deadbeef", "a~1a2b3c4", "a~1a2b3c4d5",
+                    "bad\udcffname", "x" * 65):
+            seat["project"] = bad
+            self.rejects("project")
+        seat["project"] = "plain"
+        seat["worktree"] = "wt~x"
+        self.rejects("worktree")
+
+    def test_b_suffix_in_every_detail(self):
+        inc = self.snap["incidents"][0]
+        self.snap["incidents"] = [inc]
+        inc["detail"] = "turns/h 1.2B>300"
+        contract.validate_snapshot(self.snap, strict=True)
+
     def test_duplicate_incident_keys(self):
         self.snap["incidents"].append(dict(self.snap["incidents"][0]))
         self.rejects("duplicate")

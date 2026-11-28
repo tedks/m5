@@ -20,7 +20,8 @@ Every text field is one of three kinds, and only the last is free text:
   (each has a grammar);
 - labels the producer copies from its machine: host, project, worktree and
   model names and a meter's source (at most 64 characters, no path
-  separator), and a session id (at most 64, or two such parts joined by one
+  separator; a changed or shortened name ends in '~' and 8 hex digits of a
+  hash of the original), and a session id (at most 64, or two such parts joined by one
   '/' for a subagent). A directory or model named after a secret
   would pass; nothing else can reach these fields;
 - free text: an error reason and a posture reason. One line of 200 characters,
@@ -56,8 +57,14 @@ FIXED_EXACT = {"openai": 10080}
 SOURCE_ID = re.compile(r"[a-z0-9._-]{1,64}\Z")                 # an observation's source
 SOURCE_TEXT = re.compile(r"[\x20-\x2e\x30-\x7e]{1,64}\Z")       # a meter's source: printable, no '/'
 LABEL = re.compile(r"[\x20-\x39\x3b-\x7e]{1,15}\Z")             # printable ASCII, no ':'
-NAME = re.compile(r"[^/\\\x00-\x1f\x7f]{1,64}\Z")               # project, model
-WORKTREE = re.compile(r"[^/\\\x00-\x1f\x7f]{0,64}\Z")           # empty when the session has no cwd
+# project, worktree, model. A producer replaces what these exclude ('/', '\\',
+# '~', C0 controls, DEL, and any lone surrogate left by an undecodable byte)
+# and marks a changed or shortened name with '~' and 8 hex digits of a hash,
+# so '~' appears in a label only there.
+_NAME_CHAR = r"[^/\\~\x00-\x1f\x7f\ud800-\udfff]"
+_NAME_BODY = rf"(?:{_NAME_CHAR}{{%d,64}}|{_NAME_CHAR}{{1,55}}~[0-9a-f]{{8}})"
+NAME = re.compile(_NAME_BODY % 1 + r"\Z")
+WORKTREE = re.compile(_NAME_BODY % 0 + r"\Z")                 # empty when the session has no cwd
 SESSION = re.compile(r"[A-Za-z0-9._:@-]{1,64}(/[A-Za-z0-9._:@-]{1,64})?\Z")   # id, or parent/agent
 PANE = re.compile(r"%[0-9]{1,9}\Z")
 TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?Z\Z")
