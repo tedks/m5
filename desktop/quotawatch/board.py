@@ -221,25 +221,30 @@ def _project_lines(view, multi, seat_limit=3, project_limit=12, only=None):
     lines = [(_row("PROJECT/SEAT", "PANE", "MODEL", "TURNS/h", "CACHED/h", "CTX", "SHARE"), None)]
     seats = list(view["seats"])
     groups = []
-    for p in list(view["projects"]) + [{"project": "(unlisted)", "_unlisted": True}]:
-        if p.get("_unlisted"):
-            # seats whose project has no row; under a filter, matched by their own project
-            mine = [x for x in seats if not only or x.get("project") in only]
-            seats = []
-            if not mine:
-                continue
-        else:
-            key = (p.get("host"), p.get("project"), p.get("provider"))
-            mine = [s for s in seats if (s.get("host"), s.get("project"), s.get("provider")) == key]
-            seats = [s for s in seats if (s.get("host"), s.get("project"), s.get("provider")) != key]
-        if only and not p.get("_unlisted") and p.get("project") not in only:
-            continue
-        groups.append((p, mine))
+    for p in view["projects"]:
+        key = (p.get("host"), p.get("project"), p.get("provider"))
+        mine = [s for s in seats if (s.get("host"), s.get("project"), s.get("provider")) == key]
+        seats = [s for s in seats if (s.get("host"), s.get("project"), s.get("provider")) != key]
+        if not only or p.get("project") in only:
+            groups.append((p, mine))
+    # Seats whose project has no row: one '(unlisted) <project>' heading per project
+    # (and host and provider), matched by the seat's own project under a filter.
+    unlisted = {}
+    for x in seats:
+        if not only or x.get("project") in only:
+            unlisted.setdefault((x.get("host"), x.get("project"), x.get("provider")), []).append(x)
+    for (host, project, provider), mine in sorted(
+            unlisted.items(), key=lambda kv: -sum(x.get("cached_per_hour") or 0 for x in kv[1])):
+        groups.append(({"_unlisted": True, "project": project, "host": host, "provider": provider,
+                        "turns_per_hour": sum(x.get("turns_per_hour") or 0 for x in mine),
+                        "cached_per_hour": sum(x.get("cached_per_hour") or 0 for x in mine)}, mine))
     if only:
         seat_limit = project_limit = 0  # a filter shows every named project and all its seats
     shown, hidden = _limit(groups, project_limit, lambda g: any(s.get("incidents") for s in g[1]))
     for proj, mine in shown:
         name = proj.get("project") or "?"
+        if proj.get("_unlisted"):
+            name = f"(unlisted) {name}"
         if multi and proj.get("host"):
             name += f"@{proj['host']}"
         lines.append((_row(name, "", proj.get("provider") or "", _num(proj.get("turns_per_hour"), ".0f"),
@@ -249,7 +254,11 @@ def _project_lines(view, multi, seat_limit=3, project_limit=12, only=None):
         tops, gone = _limit(_families(mine), seat_limit, flagged)
         missed = [s for top, kids in gone for s in [top] + kids]
         for top, kids in tops:
-            lines.append(_seat_row(top, "  " + _seat_name(top)))
+            # under an '(unlisted)' heading the project is not on the line above: keep the full name
+            label = (top.get("worktree") or "?") if proj.get("_unlisted") else _seat_name(top)
+            if proj.get("_unlisted") and "/" in (top.get("session") or ""):
+                label += "/" + top["session"].split("/", 1)[1]
+            lines.append(_seat_row(top, "  " + label))
             kids_shown, kids_gone = _limit(kids, seat_limit, lambda c: bool(c.get("incidents")))
             for kid in kids_shown:
                 lines.append(_seat_row(kid, "    " + (kid.get("session") or "").split("/", 1)[1]))

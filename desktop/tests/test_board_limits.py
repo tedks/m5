@@ -97,11 +97,25 @@ class TestLargeHost(unittest.TestCase):
         view = merge([contract.validate_snapshot(snap, strict=True)], [], NOW)
         lines = board.render(view, NOW, width=200, only=["p05"]).splitlines()
         rows = lines[lines.index(next(l for l in lines if l.startswith("PROJECT/SEAT"))) + 1:]
-        self.assertTrue(rows[0].startswith("(unlisted)"))
+        self.assertTrue(rows[0].startswith("(unlisted) p05 "))
         self.assertEqual(len(rows), 1 + PARENTS + KIDS)
-        self.assertTrue(all("%5" in r for r in rows[1:] if r.startswith("  lane")))
+        self.assertEqual(sum(r.startswith("  p05-lane-") for r in rows), PARENTS)
         other = board.render(view, NOW, width=200, only=["p06"]).splitlines()
         self.assertFalse(any(l.startswith("(unlisted)") for l in other))
+
+    def test_two_unlisted_projects_get_their_own_headings(self):
+        # council round 2: both lack project rows; identically named lanes must stay apart
+        snap = copy.deepcopy(self.snap)
+        snap["projects"] = [p for p in snap["projects"] if p["project"] not in ("p05", "p06")]
+        view = merge([contract.validate_snapshot(snap, strict=True)], [], NOW)
+        lines = board.render(view, NOW, width=200, only=["p05", "p06"]).splitlines()
+        heads = [l.split()[:2] for l in lines if l.startswith("(unlisted)")]
+        self.assertEqual(heads, [["(unlisted)", "p05"], ["(unlisted)", "p06"]])  # p05 has more cached
+        lanes = [l.split()[0] for l in lines if l.startswith("  p0")]
+        self.assertEqual(lanes, [f"p05-lane-{k}" for k in range(PARENTS)] + [f"p06-lane-{k}" for k in range(PARENTS)])
+        # and without a filter too, each keeps its own heading
+        everything = board.render(view, NOW, width=200, projects=0).splitlines()
+        self.assertEqual(sum(l.startswith("(unlisted) ") for l in everything), 2)
 
     def test_cli_flags(self):
         def run(*argv):
