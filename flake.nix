@@ -11,6 +11,27 @@
       forAllSystems = nixpkgs.lib.genAttrs systems;
     in
     {
+      # The quotawatch desktop tool (desktop/). Installing or running it is
+      # opt-in; nothing in this flake enables a service. Override the
+      # optional parts with e.g.
+      #   quotawatch.override { withBle = true; withScrape = true; }
+      packages = forAllSystems (system:
+        let
+          quotawatch = nixpkgs.legacyPackages.${system}.callPackage ./desktop/nix/package.nix { };
+        in
+        {
+          inherit quotawatch;
+          default = quotawatch;
+        });
+
+      # Home Manager module: programs.quotawatch (every enable defaults to
+      # false). It builds the package from the importing configuration's own
+      # pkgs; see desktop/README.md "Install".
+      homeManagerModules = {
+        quotawatch = import ./desktop/nix/home-manager.nix;
+        default = self.homeManagerModules.quotawatch;
+      };
+
       devShells = forAllSystems (system:
         let
           pkgs = import nixpkgs {
