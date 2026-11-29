@@ -1,0 +1,20 @@
+# quotawatch-ble.timer: push quota lines to the M5 every five minutes.
+#
+# Not enabled by this repository. To opt in (see desktop/README.md "Install"):
+#   systemctl --user enable --now quotawatch-ble.timer
+#
+# Same shape as quotawatch-bar.timer. Five minutes rather than one: each send
+# scans for and connects to the watch, which costs the watch battery, and
+# the quota numbers move slowly. A tick during a run joins it.
+
+[Unit]
+Description=Send QuotaWatch quota lines to the M5 every five minutes
+
+[Timer]
+OnStartupSec=30s
+OnUnitActiveSec=300s
+AccuracySec=10s
+Unit=quotawatch-ble.service
+
+[Install]
+WantedBy=timers.target

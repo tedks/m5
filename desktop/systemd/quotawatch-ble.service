@@ -1,0 +1,40 @@
+# quotawatch-ble.service: send the quota lines to the M5 over BLE once.
+#
+# Plain user unit for hosts without Home Manager. Nothing in this repository
+# links, enables or starts it; see desktop/README.md "Install". It needs the
+# quotawatch.ble module (the `ble` subcommand) and the bleak package for the
+# python3 that runs ~/.bin/quotawatch.
+#
+# Input. `quotawatch ble send` reads one quota-snapshot/1 document (a file or
+# "-" for stdin). It does NOT accept the merged view that `quotawatch
+# snapshot` prints (that document has no "schema" field and is rejected), so
+# the snapshot comes from a command that prints a raw snapshot, by default
+# `token-usage snapshot --panes` on this host. Point it elsewhere in the
+# environment file, e.g.
+#   QUOTAWATCH_BLE_SNAPSHOT_CMD=ssh -o BatchMode=yes -o ConnectTimeout=10 framework0 token-usage snapshot --panes
+# The command's output is piped straight in; if it fails or prints nothing,
+# `ble send` fails on the empty input and the unit is marked failed. The
+# value is run by sh (eval), so it is trusted configuration, like any line in
+# your own unit files.
+# QUOTAWATCH_BLE_ADDRESS=AA:BB:CC:DD:EE:FF skips the scan for the service UUID.
+#
+# Failure handling: the snapshot command has no timeout of its own and
+# `ble send` bounds itself at 20 s, so TimeoutStartSec=60 kills a hung run
+# (the whole control group). Nothing needs cleaning up afterwards: the M5
+# keeps showing what it last received. A timer tick during a run joins it
+# instead of starting another. There is no ordering on bluetooth.target or
+# network-online.target (system targets a user manager does not see); a
+# send that finds no adapter or no watch fails and the next tick retries.
+
+[Unit]
+Description=QuotaWatch: send quota lines to the M5 over BLE (quotawatch ble send)
+Documentation=https://github.com/tedks/m5/blob/main/desktop/README.md
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.bin:%h/.local/bin:%h/.nix-profile/bin:/etc/profiles/per-user/%u/bin:/run/current-system/sw/bin:/usr/local/bin:/usr/bin:/bin
+Environment="QUOTAWATCH_BLE_SNAPSHOT_CMD=token-usage snapshot --panes"
+EnvironmentFile=-%h/.config/quotawatch/env
+ExecStart=/bin/sh -c 'eval "$$QUOTAWATCH_BLE_SNAPSHOT_CMD" | %h/.bin/quotawatch ble send --source - $${QUOTAWATCH_BLE_ADDRESS:+--address "$$QUOTAWATCH_BLE_ADDRESS"}'
+TimeoutStartSec=60
+Nice=10

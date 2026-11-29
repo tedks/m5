@@ -1,0 +1,23 @@
+# quotawatch-bar.timer: refresh the i3status segment every minute.
+#
+# Not enabled by this repository. To opt in (see desktop/README.md "Install"):
+#   systemctl --user enable --now quotawatch-bar.timer
+#
+# OnStartupSec fires shortly after the user manager starts (login), so the
+# bar is filled without waiting a full interval. OnUnitActiveSec then measures
+# from the last start of the service; a tick that arrives while a run is
+# still going joins it instead of starting another (see the service). The
+# default AccuracySec is one minute, which would let ticks drift by up to a
+# whole interval; 5 s keeps the line within about 65 s of fresh.
+
+[Unit]
+Description=Refresh the QuotaWatch i3status segment every minute
+
+[Timer]
+OnStartupSec=5s
+OnUnitActiveSec=60s
+AccuracySec=5s
+Unit=quotawatch-bar.service
+
+[Install]
+WantedBy=timers.target
